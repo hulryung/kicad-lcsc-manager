@@ -9,13 +9,14 @@ from pathlib import Path
 import glob
 import tempfile
 import shutil
+from .model_link import stage_link
 from .transaction import library_lock, publish
 from .validation import check_connections
 from ..utils.logger import get_logger
 from ..utils.config import get_config
 from ..converters.symbol_converter import SymbolConverter
 from ..converters.footprint_converter import FootprintConverter
-from ..converters.model_3d_converter import Model3DConverter
+from ..converters.model_3d_converter import Model3DConverter, valid_step
 from .lib_table import (ensure_lib_entry, read_lib_uri, library_rows, LibTableError, ADDED,
                         UPDATED, CONFLICT)
 from . import symbol_lib
@@ -68,13 +69,37 @@ class LibraryManager:
         )
         self.model_3d_converter = Model3DConverter()
 
+    def export_step(self, info, target, should_cancel=None):
+        """Download one STEP to a chosen path without importing library files."""
+        part = info["lcsc_id"]
+        data = info["easyeda_data"]
+        if (not part.startswith("C") or not part[1:].isdigit()
+                or (data.get("lcsc") or {}).get("number", part) != part):
+            raise ValueError("Unexpected LCSC part number")
+        if target.suffix.lower() not in (".step", ".stp"):
+            raise ValueError("Choose a .step or .stp file.")
+        with tempfile.TemporaryDirectory() as folder:
+            models = self.model_3d_converter.process_component_model(
+                data, info, Path(folder), formats=("step",))
+            if "step" not in models:
+                raise ValueError(f"No STEP model available for {part}.")
+            if should_cancel and should_cancel():
+                return False
+            publish([(models["step"], target)])
+        return True
+
     def import_component(
         self,
         easyeda_data: Dict[str, Any],
         component_info: Dict[str, Any],
         import_symbol: bool = True,
         import_footprint: bool = True,
-        import_3d: bool = True
+        import_3d: bool = True,
+        *,
+        missing_only=False,
+        formats=("step", "wrl"),
+        local_step=None,
+        should_cancel=None,
     ) -> Dict[str, Any]:
         """
         Import component to project libraries
@@ -85,6 +110,10 @@ class LibraryManager:
             import_symbol: Whether to import symbol
             import_footprint: Whether to import footprint
             import_3d: Whether to import 3D model
+            missing_only: Recheck files under the library lock before saving.
+            formats: Which model formats to request.
+            local_step: Optional user-selected model for a missing STEP file.
+            should_cancel: Checked immediately before publishing staged files.
 
         Returns:
             Dictionary with import results
@@ -106,6 +135,9 @@ class LibraryManager:
         part = info.get("lcsc_id", "")
         if not part or "/" in part or "\\" in part or ":" in part:
             raise ValueError("Invalid component identifier")
+        source_id = (easyeda_data.get("lcsc") or {}).get("number")
+        if source_id and source_id != part:
+            raise ValueError(f"Expected {part}, received EasyEDA data for {source_id}")
         result = dict(symbol=None, footprint=None, model_3d=None, success=False,
                       errors=[], warnings=[], notifications=[], restart_required=False)
         phase = "3D model"
@@ -113,36 +145,71 @@ class LibraryManager:
             with tempfile.TemporaryDirectory() as folder:
                 stage = Path(folder)
                 models = {}
-                if import_3d:
-                    models = self.model_3d_converter.process_component_model(
-                        easyeda_data, info, stage)
+
+                def available(ext):
+                    return (self.model_3d_path / f"{part}.{ext}").is_file()
+
+                requested = tuple(ext for ext in formats if ext in ("step", "wrl")
+                                  and not (missing_only and available(ext)))
+                if local_step is not None:
+                    if not missing_only or import_symbol or import_footprint or not import_3d:
+                        raise ValueError("Local STEP import only fills missing models.")
+                    if available("step"):
+                        raise ValueError("This part already has a STEP file.")
+                    content = Path(local_step).read_bytes()
+                    if not valid_step(content) or b"DATA;" not in content:
+                        raise ValueError("Invalid or incomplete STEP file.")
+                    models["step"] = stage / f"{part}.step"
+                    models["step"].write_bytes(content)
+                elif import_3d and requested:
+                    try:
+                        models = self.model_3d_converter.process_component_model(
+                            easyeda_data, info, stage, formats=requested)
+                    except OSError as exc:
+                        if not missing_only or not (import_symbol or import_footprint):
+                            raise
+                        result["warnings"].append(f"3D model unavailable: {exc}")
                     if not models:
                         if not (import_symbol or import_footprint):
                             raise ValueError("This part has no 3D model.")
-                        result["warnings"].append("No 3D model supplied. Existing files kept.")
-                    elif len(models) == 1:
+                        if not result["warnings"]:
+                            result["warnings"].append("No 3D model supplied. Existing files kept.")
+                    elif len(models) < len(requested):
                         result["warnings"].append(
                             f"Only {next(iter(models)).upper()} was downloaded.")
-                # Do not hold a library lock during network requests.
+                # Recheck under the lock in case a second process finished first.
                 phase = "Library"
                 with symbol_lib.LOCK, library_lock(self.lib_base_path):
+                    if missing_only:
+                        if import_symbol:
+                            import_symbol = not any(
+                                sym.lcsc_id == part for sym in symbol_lib.list_symbols(self.symbol_lib_path))
+                        if import_footprint:
+                            fp_name = self.footprint_converter._get_footprint_name(info)
+                            import_footprint = not (self.footprint_lib_path /
+                                                    (fp_name + ".kicad_mod")).exists()
+                        models = {ext: src for ext, src in models.items() if not available(ext)}
                     if import_symbol or import_footprint:
                         info["footprint_lib_nickname"] = self._get_footprint_lib_nickname()
                         self._check_registration(info["footprint_lib_nickname"], import_symbol)
                     files = [(path, self.model_3d_path / path.name)
                              for path in models.values()]
                     symbol = footprint = None
+                    extension = next((ext for ext in ("wrl", "step") if ext in models), None)
+                    if not extension:
+                        extension = next((ext for ext in ("wrl", "step") if available(ext)), None)
+                    linked = False
                     if import_footprint:
                         phase = "Footprint"
-                        extension = next((ext for ext in ("wrl", "step") if ext in models), None)
-                        if not extension:
-                            extension = next((ext for ext in ("wrl", "step")
-                                              if (self.model_3d_path / f"{part}.{ext}").is_file()), None)
                         footprint = self.footprint_converter._get_footprint_name(info)
                         content = self.footprint_converter.convert(easyeda_data, info, extension)
                         fp = stage / f"{footprint}.kicad_mod"
                         fp.write_text(content, encoding="utf-8")
                         files.append((fp, self.footprint_lib_path / fp.name))
+                    elif import_3d and extension:
+                        phase = "Model link"
+                        linked = stage_link(self, info, easyeda_data, extension, stage,
+                                            files, result["warnings"], local_step is not None)
                     if import_symbol:
                         phase = "Symbol"
                         sym = stage / "library.kicad_sym"
@@ -156,12 +223,26 @@ class LibraryManager:
                             result["warnings"].extend(notes)
                     phase = ("Footprint" if import_footprint and not import_symbol
                              else "Library")
+                    if should_cancel and should_cancel():
+                        result["cancelled"] = True
+                        return result
+                    if missing_only and not files:
+                        if import_3d and requested and not any(available(ext) for ext in requested):
+                            result["errors"].extend(result["warnings"] or ["No model available."])
+                            return result
+                        result["skipped"] = True
+                        return result
                     publish(files)
+                    result["linked"] = linked
+                    if linked:
+                        result["notifications"].append(
+                            "Model linked in the library. Update placed footprints in KiCad to see it.")
                     result.update(symbol=symbol, footprint=footprint, success=True,
                                   model_3d={k: self.model_3d_path / v.name
                                             for k, v in models.items()} or None)
-                    result["notifications"] = self._update_library_tables()
-                    result["restart_required"] = self._restart_pending
+                    if import_symbol or import_footprint or not import_3d:
+                        result["notifications"].extend(self._update_library_tables())
+                        result["restart_required"] = self._restart_pending
         except Exception as exc:
             self.logger.error(f"{phase} import failed: {exc}", exc_info=True)
             if result["success"]:

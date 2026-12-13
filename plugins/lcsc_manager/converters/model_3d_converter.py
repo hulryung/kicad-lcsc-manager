@@ -21,6 +21,11 @@ ENDPOINT_3D_MODEL_OBJ = "https://modules.easyeda.com/3dmodel/{uuid}"
 ENDPOINT_3D_MODEL_STEP = "https://modules.easyeda.com/qAxj6KHrDKw4blvCG8QJPs7Y/{uuid}"
 
 
+def valid_step(content):
+    return bool(content and content.lstrip().startswith(b"ISO-10303-21;")
+                and b"END-ISO-10303-21;" in content[-1024:])
+
+
 class Model3DConverter:
     """Converter and downloader for 3D models"""
 
@@ -34,7 +39,8 @@ class Model3DConverter:
         self,
         easyeda_data: Dict[str, Any],
         component_info: Dict[str, Any],
-        output_dir: Path
+        output_dir: Path,
+        formats=("step", "wrl"),
     ) -> Dict[str, Path]:
         """
         Process and download all available 3D models for a component
@@ -76,10 +82,9 @@ class Model3DConverter:
 
             # Downloads may be independently unavailable. A disk write
             # failure must propagate so the manager can discard the stage.
-            obj_content = self._download_obj(model_urls["obj"])
-            step_content = self._download_step(model_urls["step"])
-            if (step_content and step_content.lstrip().startswith(b"ISO-10303-21;")
-                    and b"END-ISO-10303-21;" in step_content[-1024:]):
+            obj_content = self._download_obj(model_urls["obj"]) if "wrl" in formats else None
+            step_content = self._download_step(model_urls["step"]) if "step" in formats else None
+            if valid_step(step_content):
                 path = output_dir / f"{lcsc_id}.step"
                 path.write_bytes(step_content)
                 models["step"] = path

@@ -22,6 +22,7 @@ def fixture(tmp):
     converter._download_obj = lambda url: None
     converter._download_step = lambda url: b"ISO-10303-21;\nEND-ISO-10303-21;"
     data = {**symbols._easyeda(), **footprints._minimal_easyeda_data()}
+    data["lcsc"]["number"] = "C100"
     return manager, data, symbols._info("C100", package="DP9-TH")
 
 

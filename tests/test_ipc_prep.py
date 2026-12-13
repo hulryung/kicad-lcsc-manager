@@ -141,6 +141,13 @@ def search():
 def library():
     d = LibraryDialog(None, {{"C1": PartFiles(["R"], ["0603"], ["STEP"]),
                              "C2": PartFiles(["C"], ["0402"], [])}}, root)
+    d.table.Select(0)
+    d._selection()
+    assert d.actions[3].IsEnabled() and not d.actions[1].IsEnabled()
+    d._select_all(None)
+    d._selection()
+    assert set(d._selected()) == {{"C1", "C2"}}
+    assert d.actions[1].IsEnabled() and not d.actions[2].IsEnabled()
     d.query.SetValue("0402")
     d._refresh()
     assert d.table.GetItemCount() == 1 and d.table.GetItemText(0) == "C2"
@@ -163,6 +170,8 @@ for label, build in (
         ("overwrite", lambda: OverwriteConfirmDialog(None, {{"symbol": True}}, "R1")),
         ("settings", settings),
         ("bom", lambda: BomImportDialog(None, parse_bom(str(bom)), None, None)),
+        ("get step", lambda: BomImportDialog(None, parse_bom(str(bom)), None, None,
+                                              (False, False, True), missing_only=True, step_only=True)),
         ("bom summary", lambda: _SummaryDialog(None, "t", "x")),
         ("footprint detail", lambda: FootprintDetailDialog(
             None, "C1", "R", '<svg viewBox="0 0 10 10"><rect width="5" height="5"/></svg>',

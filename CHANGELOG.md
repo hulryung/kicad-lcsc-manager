@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.12.0] - 2026-12-14
+
+Published as **0.12.0** (KiCad 9 and 10) and **1.12.0** (KiCad 11).
+
+### Added
+- Compare saved project and library parts, filter missing files and fill selected gaps from the library or a BOM.
+- Download a STEP directly, get STEP models in batches, attach a local STEP or STP and save a copy of an existing model.
+
+### Fixed
+- A later 3D import can add a missing footprint link while preserving edited pads and existing model transforms.
+- Stop on conflicting component IDs and honor cancellation before publishing staged files in single-part imports.
+
 ## [0.11.0] - 2026-12-13
 
 Published as **0.11.0** (KiCad 9 and 10) and **1.11.0** (KiCad 11).

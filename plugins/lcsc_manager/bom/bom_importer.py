@@ -14,6 +14,7 @@ from typing import Callable, List, Optional
 
 from ..api.lcsc_api import LCSCRateLimitError
 from ..utils.logger import get_logger
+from ..library.inventory import inventory
 
 logger = get_logger("bom_importer")
 
@@ -28,6 +29,8 @@ class BomImportOptions:
     import_symbol: bool = True
     import_footprint: bool = True
     import_3d: bool = True
+    missing_only: bool = False
+    step_only: bool = False
 
 
 @dataclass
@@ -40,12 +43,14 @@ class PartImportResult:
     error: str = ""
     warnings: List[str] = field(default_factory=list)
     validation: str = ""
+    saved: List[str] = field(default_factory=list)
 
 
 @dataclass
 class BomImportSummary:
     results: List[PartImportResult] = field(default_factory=list)
     cancelled: bool = False
+    skipped: List[str] = field(default_factory=list)
     # True when the batch was stopped early because the API started
     # rate-limiting; hammering the remaining parts would only prolong it.
     rate_limited: bool = False
@@ -84,6 +89,14 @@ class BomImporter:
     ) -> BomImportSummary:
         summary = BomImportSummary()
         total = len(entries)
+        existing = {}
+        if options.missing_only:
+            try:
+                existing = inventory(self.library_manager, check_links=options.import_3d)
+            except Exception as exc:
+                # A failed snapshot cannot authorize replacement. The manager
+                # still checks each exact destination under the write lock.
+                logger.warning(f"Cannot pre-filter completed parts: {exc}")
 
         for i, entry in enumerate(entries):
             if should_cancel is not None and should_cancel():
@@ -92,6 +105,14 @@ class BomImporter:
                 break
 
             lcsc_id = entry.lcsc_id
+            files = existing.get(lcsc_id)
+            if files and not (
+                    (options.import_symbol and not files.symbols)
+                    or (options.import_footprint and not files.footprints)
+                    or (options.import_3d and (files.unlinked or "STEP" not in files.models
+                        or (not options.step_only and "WRL" not in files.models)))):
+                summary.skipped.append(lcsc_id)
+                continue
             if progress_cb is not None:
                 progress_cb(i, total, lcsc_id, "fetching")
 
@@ -126,6 +147,11 @@ class BomImporter:
                 )
                 continue
 
+            if info.get("lcsc_id") != lcsc_id:
+                summary.results.append(PartImportResult(
+                    lcsc_id, False, error=f"Requested {lcsc_id}, received {info.get('lcsc_id')}. Nothing written."))
+                continue
+
             # Re-check cancellation between the fetch and import phases —
             # the fetch can take tens of seconds under throttling, and this
             # bounds how long an Abort takes to be honored.
@@ -138,12 +164,16 @@ class BomImporter:
             if progress_cb is not None:
                 progress_cb(i, total, lcsc_id, "importing")
             try:
+                extra = {}
+                if options.missing_only or options.step_only:
+                    extra = dict(missing_only=options.missing_only, should_cancel=should_cancel,
+                                 formats=("step",) if options.step_only else ("step", "wrl"))
                 result = self.library_manager.import_component(
                     easyeda_data=info["easyeda_data"],
                     component_info=info,
                     import_symbol=options.import_symbol,
                     import_footprint=options.import_footprint,
-                    import_3d=options.import_3d,
+                    import_3d=options.import_3d, **extra,
                 )
             except Exception as e:
                 logger.error(f"BOM: import failed for {lcsc_id}: {e}", exc_info=True)
@@ -152,6 +182,15 @@ class BomImporter:
                 )
                 continue
 
+            if result.get("cancelled"):
+                summary.cancelled = True
+                summary.not_attempted = [e.lcsc_id for e in entries[i:]]
+                break
+            if result.get("skipped"):
+                summary.skipped.append(lcsc_id)
+                for note in result.get("warnings", []):
+                    summary.notifications.append(f"{lcsc_id}: {note}")
+                continue
             for note in result.get("notifications") or []:
                 if note not in summary.notifications:
                     summary.notifications.append(note)
@@ -165,6 +204,8 @@ class BomImporter:
                 model_3d=bool(result.get("model_3d")),
                 warnings=result.get("warnings", []),
                 validation=result.get("validation", ""),
+                saved=[key for key in ("symbol", "footprint", "linked") if result.get(key)]
+                      + [key.upper() for key in (result.get("model_3d") or {})],
             )
             if not part.success and result.get("errors"):
                 part.error = "; ".join(str(x) for x in result["errors"])

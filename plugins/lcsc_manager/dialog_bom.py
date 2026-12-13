@@ -22,16 +22,19 @@ class BomImportDialog(wx.Dialog):
     """Preview parsed BOM entries and batch-import the selected ones."""
 
     def __init__(self, parent, parse_result, api_client, library_manager,
-                 default_options=(True, True, True), source_name=""):
+                 default_options=(True, True, True), source_name="",
+                 missing_only=False, step_only=False):
         super().__init__(
             parent,
-            title="Import BOM",
+            title="Get missing files" if missing_only else "Import BOM",
             style=wx.DEFAULT_DIALOG_STYLE | wx.RESIZE_BORDER,
         )
         self.parse_result = parse_result
         self.api_client = api_client
         self.library_manager = library_manager
         self.source_name = source_name
+        self.missing_only = missing_only
+        self.step_only = step_only
 
         self._progress = None
         self._cancel_event = threading.Event()
@@ -82,7 +85,7 @@ class BomImportDialog(wx.Dialog):
         self.list.InsertColumn(0, "LCSC", width=90)
         self.list.InsertColumn(1, "Qty", width=50)
         self.list.InsertColumn(2, "Designators", width=200)
-        self.list.InsertColumn(3, "Comment", width=140)
+        self.list.InsertColumn(3, "Missing" if self.missing_only else "Comment", width=165)
         self.list.InsertColumn(4, "Footprint", width=140)
         self.list.InsertColumn(5, "Already saved", width=220)
 
@@ -119,7 +122,18 @@ class BomImportDialog(wx.Dialog):
         opt_box.Add(self.cb_symbol, 0, wx.ALL, 5)
         opt_box.Add(self.cb_footprint, 0, wx.ALL, 5)
         opt_box.Add(self.cb_3d, 0, wx.ALL, 5)
+        self.cb_step = wx.CheckBox(box, label="STEP only")
+        self.cb_step.SetValue(self.step_only)
+        self.cb_step.Enable(default_options[2])
+        self.cb_3d.Bind(wx.EVT_CHECKBOX, lambda e: self.cb_step.Enable(self.cb_3d.GetValue()))
+        self.cb_missing = wx.CheckBox(box, label="Only missing files")
+        self.cb_missing.SetValue(self.missing_only)
+        self.cb_missing.Enable(not self.missing_only)
+        for control in (self.cb_step, self.cb_missing):
+            opt_box.Add(control, 0, wx.ALL, 5)
         main.Add(opt_box, 0, wx.EXPAND | wx.ALL, 10)
+        hint = wx.StaticText(self, label="3D imports can add a missing model link to an existing library footprint.")
+        main.Add(hint, 0, wx.LEFT | wx.RIGHT, 10)
 
         # Buttons
         btn_row = wx.BoxSizer(wx.HORIZONTAL)
@@ -135,7 +149,7 @@ class BomImportDialog(wx.Dialog):
 
     def _refresh_inventory(self):
         try:
-            parts = inventory(self.library_manager)
+            parts = inventory(self.library_manager, check_links=False)
         except Exception as exc:
             logger.warning(f"Cannot read library: {exc}")
             parts = None
@@ -169,13 +183,16 @@ class BomImportDialog(wx.Dialog):
             import_symbol=self.cb_symbol.GetValue(),
             import_footprint=self.cb_footprint.GetValue(),
             import_3d=self.cb_3d.GetValue(),
+            missing_only=self.cb_missing.GetValue(),
+            step_only=self.cb_step.GetValue() and self.cb_3d.GetValue(),
         )
         if not any([options.import_symbol, options.import_footprint, options.import_3d]):
             wx.MessageBox("Select at least one of Symbol / Footprint / 3D model.",
                           "No import options", wx.OK | wx.ICON_WARNING)
             return
 
-        selected = self._confirm_replacing(selected, options)
+        if not options.missing_only:
+            selected = self._confirm_replacing(selected, options)
         if not selected:
             return
 
@@ -284,8 +301,8 @@ class BomImportDialog(wx.Dialog):
 
         # Untick rows that imported so a follow-up Import in this dialog
         # continues with just the remaining parts.
-        if self._has_checks and summary.imported:
-            done = {r.lcsc_id for r in summary.imported}
+        if self._has_checks:
+            done = {r.lcsc_id for r in summary.imported} | set(summary.skipped)
             for idx, entry in enumerate(self.parse_result.entries):
                 if entry.lcsc_id in done:
                     self.list.CheckItem(idx, False)
@@ -295,7 +312,7 @@ class BomImportDialog(wx.Dialog):
         # Close only on a clean, complete run. After a cancel, a rate-limit
         # stop, or failures, stay open so the user can adjust and retry
         # without re-selecting the BOM file.
-        complete = (summary.imported and not summary.failed
+        complete = ((summary.imported or summary.skipped) and not summary.failed
                     and not summary.cancelled and not summary.not_attempted)
         if complete:
             self.EndModal(wx.ID_OK)
@@ -305,6 +322,8 @@ class BomImportDialog(wx.Dialog):
         ok = summary.imported
         failed = summary.failed
         lines.append("Imported {n} part(s).".format(n=len(ok)))
+        if summary.skipped:
+            lines.append(f"Unchanged: {len(summary.skipped)} part(s).")
         if failed:
             lines.append("Failed:   {n} part(s).".format(n=len(failed)))
         if summary.cancelled:
@@ -329,6 +348,8 @@ class BomImportDialog(wx.Dialog):
         if checked:
             lines.append(f"Pin/pad numbers checked for {len(checked)} part(s).")
         for part in ok:
+            if part.saved and self._last_options.missing_only:
+                lines.append(f"{part.lcsc_id}: " + ", ".join(part.saved))
             if part.warnings:
                 lines.append(f"{part.lcsc_id}: " + " / ".join(part.warnings))
 
@@ -337,8 +358,7 @@ class BomImportDialog(wx.Dialog):
         if summary.notifications:
             lines.append("")
 
-        options = getattr(self, "_last_options", None)
-        if (ok and (options is None or options.import_symbol)
+        if (any(part.symbol for part in ok)
                 and not summary.restart_required):
             lines.append(REOPEN_HINT)
 

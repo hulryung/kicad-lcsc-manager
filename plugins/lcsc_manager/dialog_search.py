@@ -87,6 +87,9 @@ class LCSCManagerSearchDialog(wx.Dialog):
         # landed so far, for the status line and the one-shot reopen hint.
         self.session = ImportSession()
         self._import_progress = None
+        self._cancel_import = threading.Event()
+        self._cancel_timer = wx.Timer(self)
+        self.Bind(wx.EVT_TIMER, self._watch_cancel, self._cancel_timer)
 
         # Create UI
         self._create_ui()
@@ -532,6 +535,16 @@ class LCSCManagerSearchDialog(wx.Dialog):
         self.import_3d_cb = wx.CheckBox(box, label="Import 3D Model")
         self.import_3d_cb.SetValue(True)
         sizer.Add(self.import_3d_cb, 0, wx.ALL, 5)
+        self.step_only = wx.CheckBox(box, label="STEP only")
+        self.step_only.SetToolTip("Download STEP without WRL. An existing footprint without a model can be linked.")
+        self.import_3d_cb.Bind(wx.EVT_CHECKBOX,
+                               lambda e: self.step_only.Enable(self.import_3d_cb.GetValue()))
+        sizer.Add(self.step_only, 0, wx.ALL, 5)
+        sizer.AddStretchSpacer()
+        save = wx.Button(box, label="Save STEP as…")
+        save.SetToolTip("Download just the selected STEP file without changing the library.")
+        save.Bind(wx.EVT_BUTTON, self._save_step)
+        sizer.Add(save, 0, wx.ALIGN_CENTER_VERTICAL | wx.RIGHT, 5)
 
         panel.SetSizer(sizer)
         return panel
@@ -1149,8 +1162,13 @@ class LCSCManagerSearchDialog(wx.Dialog):
         except Exception as exc:
             wx.MessageBox(str(exc), "Cannot read library", wx.OK | wx.ICON_ERROR)
             return
-        with LibraryDialog(self, parts, self.library_manager.lib_base_path) as dialog:
-            if dialog.ShowModal() != wx.ID_OK:
+        with LibraryDialog(self, parts, self.library_manager.lib_base_path,
+                           self.library_manager, self.api_client) as dialog:
+            code = dialog.ShowModal()
+            for item in dialog.imported_parts:
+                self.session.record(item.lcsc_id, item.symbol)
+            self._refresh_session_label()
+            if code != wx.ID_OK:
                 return
             part = dialog.selected
         self.name_input.SetValue(part)
@@ -1218,6 +1236,44 @@ class LCSCManagerSearchDialog(wx.Dialog):
             self.session.record(part.lcsc_id, part.symbol)
         self._refresh_session_label()
 
+    def _save_step(self, event):
+        selected = self.selected_component or {}
+        part = (selected.get("lcsc") or {}).get("number") or selected.get("uuid", "")
+        if not part.startswith("C") or not part[1:].isdigit():
+            wx.MessageBox("Select a part with an LCSC number.", "Save STEP", wx.OK, self)
+            return
+        with wx.FileDialog(self, "Download a STEP model", defaultFile=part + ".step",
+                           wildcard="STEP files|*.step;*.stp",
+                           style=wx.FD_SAVE | wx.FD_OVERWRITE_PROMPT) as picker:
+            if picker.ShowModal() != wx.ID_OK:
+                return
+            target = Path(picker.GetPath())
+        self._import_progress = wx.GenericProgressDialog(
+            "Save STEP", f"Downloading {part}…", parent=self,
+            style=wx.PD_APP_MODAL | wx.PD_CAN_ABORT)
+        self._cancel_import.clear()
+        self._cancel_timer.Start(100)
+        cached = (self.preview_cache.get(part) or {}).get("component_data")
+
+        def download():
+            try:
+                info = cached or self.api_client.search_component(part)
+                if not info or info.get("lcsc_id") != part:
+                    raise ValueError(f"No matching component data for {part}.")
+                if self.library_manager.export_step(info, target, self._cancel_import.is_set):
+                    wx.CallAfter(self._step_finished, f"Saved {target}", False)
+                else:
+                    wx.CallAfter(self._stop_import)
+            except Exception as exc:
+                wx.CallAfter(self._step_finished, str(exc), True)
+
+        threading.Thread(target=download, daemon=True).start()
+
+    def _step_finished(self, message, failed):
+        self._stop_import()
+        wx.MessageBox(message, "Save STEP", wx.OK | (wx.ICON_ERROR if failed
+                                                  else wx.ICON_INFORMATION), self)
+
     def _on_import(self, event):
         """Handle import button click - runs fetch+import in background thread"""
         if not self.selected_component:
@@ -1268,6 +1324,8 @@ class LCSCManagerSearchDialog(wx.Dialog):
             style=wx.PD_APP_MODAL | wx.PD_CAN_ABORT
         )
         self._import_progress.SetSize((400, -1))
+        self._cancel_import.clear()
+        self._cancel_timer.Start(100)
 
         # Run import in background thread
         thread = threading.Thread(
@@ -1303,6 +1361,9 @@ class LCSCManagerSearchDialog(wx.Dialog):
 
             # Back on the GUI thread: a part that's already in the library
             # is only replaced once the user has agreed.
+            if (display_id.startswith("C") and display_id[1:].isdigit()
+                    and component_info.get("lcsc_id") != display_id):
+                raise ValueError(f"Expected {display_id}, received {component_info.get('lcsc_id')}")
             notes = preview_changes(self.library_manager, component_info,
                                     import_symbol, import_footprint)
             wx.CallAfter(self._import_confirm, component_info, display_id,
@@ -1316,6 +1377,9 @@ class LCSCManagerSearchDialog(wx.Dialog):
                         import_footprint, import_3d, notes=()):
         """Ask before replacing a part that's already in the library, then
         run the import (called on main thread)."""
+        if self._cancel_import.is_set():
+            self._stop_import()
+            return
         try:
             existing = self.library_manager.find_existing(
                 component_info.get("lcsc_id") or display_id)
@@ -1343,12 +1407,13 @@ class LCSCManagerSearchDialog(wx.Dialog):
                 self._import_progress or self)
             if answer != wx.YES:
                 logger.info(f"Import of {display_id} cancelled during review")
-                if self._import_progress:
-                    self._import_progress.Destroy()
-                    self._import_progress = None
+                self._stop_import()
                 return
 
-        self._import_progress_update(30, "Importing component files...")
+        if not self._import_progress_update(30, "Importing component files..."):
+            self._stop_import()
+            return
+        self._formats = ("step",) if self.step_only.GetValue() else ("step", "wrl")
         thread = threading.Thread(
             target=self._import_run,
             args=(component_info, display_id, import_symbol, import_footprint,
@@ -1367,8 +1432,13 @@ class LCSCManagerSearchDialog(wx.Dialog):
                 component_info=component_info,
                 import_symbol=import_symbol,
                 import_footprint=import_footprint,
-                import_3d=import_3d
+                import_3d=import_3d,
+                formats=self._formats,
+                should_cancel=self._cancel_import.is_set,
             )
+            if result.get("cancelled"):
+                wx.CallAfter(self._stop_import)
+                return
 
             # import_component swallows per-artifact failures into
             # result["errors"] and reports them via result["success"] — a
@@ -1406,15 +1476,28 @@ class LCSCManagerSearchDialog(wx.Dialog):
             logger.error(f"Import failed: {e}", exc_info=True)
             wx.CallAfter(self._import_finish, False, f"Import failed:\n{str(e)}")
 
+    def _watch_cancel(self, event):
+        if self._import_progress and self._import_progress.WasCancelled():
+            self._cancel_import.set()
+
+    def _stop_import(self):
+        self._cancel_timer.Stop()
+        if self._import_progress:
+            self._import_progress.Destroy()
+            self._import_progress = None
+
     def _import_progress_update(self, value, message):
         """Update progress dialog (called on main thread)"""
         if self._import_progress:
-            self._import_progress.Update(value, message)
+            proceed, _ = self._import_progress.Update(value, message)
+            return proceed and not self._cancel_import.is_set()
+        return False
 
     def _import_finish(self, success, message, lcsc_id=None,
                        imported_symbol=False, notifications=(),
                        restart_required=False):
         """Show final result inside the progress dialog (called on main thread)"""
+        self._cancel_timer.Stop()
         fresh = self.session.new_notifications(notifications)
         if fresh:
             message += "\n\n" + "\n".join(fresh)

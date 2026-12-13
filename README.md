@@ -119,6 +119,35 @@ when that's the case:
   them. KiCad 9 picks it up straight away.
 - **Shared library folder:** restart KiCad once after the first import.
 
+### Getting missing library files
+
+1. Save the board and schematic, then open **Library…**. The list combines
+   the current destination library with LCSC numbers from the same-name
+   board, schematic and child sheets inside the project folder. A reference
+   with conflicting numbers is reported and excluded from the project list.
+2. Check **Saved project only** and **Missing files only**. Select individual
+   rows or **Select all shown**.
+3. Choose **Get missing…** for symbols, footprints and models or **Get STEP…**
+   for STEP files. Check the selection before clicking **Import**. The
+   **Only missing files** option is locked on here and optional for a BOM.
+   A missing model can be retried without replacing the symbol or footprint.
+   A model download failure in this mode leaves other usable imports in place
+   and appears in the report.
+
+**Save STEP as…** on the search screen downloads the selected model directly
+to a file. In the library window it copies an existing STEP. **Add local STEP…**
+accepts a supplier's `.step` or `.stp` for a part without a STEP file. Local
+files are copied into the configured model folder. Check position and rotation
+in KiCad, especially when a new local model starts at the footprint origin.
+
+Model-only imports can add a missing link to a matching library footprint
+without regenerating pads or graphics. The importer keeps custom links,
+multiple models and existing valid WRL links. A part with no matching
+library footprint gets the model file separately. To propagate a change to
+an already placed part, review **Update Footprints from Library** in KiCad.
+The plugin does not rewrite the board or schematic. The project scan uses
+saved files and cannot see unsaved changes or external sheets.
+
 ### Checking imports
 
 **Basic only** and **In stock** filter the pages loaded so far. Use **Load
@@ -149,7 +178,7 @@ If EasyEDA supplies no model, the symbol and footprint can still be saved
 with a warning. A model-only import then fails. When a listed model cannot
 be downloaded in either format, retry or clear the 3D option. A single
 available format is reported, and the new footprint links to that format.
-Import the footprint and model together to update the link.
+A later model-only import can also fill a missing link.
 
 ### Inspecting a footprint
 
