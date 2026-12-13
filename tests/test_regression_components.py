@@ -13,18 +13,8 @@ What this test DOES cover end-to-end on real data:
   - 3D model download + OBJ→WRL conversion — exercises Tasks 1-3
     (OBJ bbox, centering, EE placement offset)
 
-What this test does NOT cover end-to-end:
-  - The REAL footprint converter path. When KicadModTree is not installed
-    (standard for any environment outside KiCad's embedded Python), the
-    FootprintConverter falls back to a hardcoded placeholder footprint with
-    exactly 2 synthetic pads. The (pad ...) assertions pass trivially on
-    that placeholder and do NOT exercise Task 6 (H/V in h_SOLIDREGION),
-    Task 7 (_normalize_pad_number), or Task 8 (h_VIA as THT plated) on
-    real EasyEDA footprint data.
-
-    Byte-level coverage of the footprint pipeline lives in
-    tests/test_footprint_matches_upstream.py, which diffs our converter's
-    output against upstream easyeda2kicad.py for the same component.
+The footprint converter uses the bundled EasyEDA importer. The upstream
+comparison and the complete library import have separate network tests.
 """
 import sys
 import tempfile
@@ -135,6 +125,7 @@ def test_import(lcsc_id: str, expected_min_pins: int = 1) -> None:
                 print(f"  wrl: none (no 3D model for this part)")
         except Exception as e:
             print(f"  wrl: skipped ({type(e).__name__}: {e})")
+    print(f"component conversion {lcsc_id}: PASS")
 
 
 if __name__ == "__main__":

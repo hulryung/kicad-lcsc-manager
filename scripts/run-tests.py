@@ -22,7 +22,7 @@ REPO = Path(__file__).resolve().parent.parent
 TESTS = REPO / "tests"
 
 # These talk to LCSC/EasyEDA, so they can fail for reasons outside the code.
-NETWORK = {"test_regression_components", "test_footprint_matches_upstream"}
+NETWORK = {"test_live_library", "test_regression_components", "test_footprint_matches_upstream"}
 TIMEOUT = 600
 
 

@@ -7,13 +7,16 @@ and managing library configuration
 from typing import Dict, Any, Optional, List, Tuple
 from pathlib import Path
 import glob
-import re
+import tempfile
+import shutil
+from .transaction import library_lock, publish
+from .validation import check_connections
 from ..utils.logger import get_logger
 from ..utils.config import get_config
 from ..converters.symbol_converter import SymbolConverter
 from ..converters.footprint_converter import FootprintConverter
 from ..converters.model_3d_converter import Model3DConverter
-from .lib_table import (ensure_lib_entry, read_lib_uri, LibTableError, ADDED,
+from .lib_table import (ensure_lib_entry, read_lib_uri, library_rows, LibTableError, ADDED,
                         UPDATED, CONFLICT)
 from . import symbol_lib
 from ..utils.kicad_host import KiCadHost, get_host
@@ -99,120 +102,88 @@ class LibraryManager:
                 "The shared library folder isn't set, or uses a path variable "
                 "KiCad doesn't define. Fix it under ⚙ Settings.")
 
-        # Find footprint library nickname from project's fp-lib-table
-        footprint_lib_nickname = self._get_footprint_lib_nickname()
-        component_info["footprint_lib_nickname"] = footprint_lib_nickname
-        self.logger.debug(f"Using footprint library nickname: {footprint_lib_nickname}")
-
-        results = {
-            "symbol": None,
-            "footprint": None,
-            "model_3d": None,
-            "success": False,
-            "errors": []
-        }
-
+        info = dict(component_info)
+        part = info.get("lcsc_id", "")
+        if not part or "/" in part or "\\" in part or ":" in part:
+            raise ValueError("Invalid component identifier")
+        result = dict(symbol=None, footprint=None, model_3d=None, success=False,
+                      errors=[], warnings=[], notifications=[], restart_required=False)
+        phase = "3D model"
         try:
-            # Import symbol
-            if import_symbol:
-                try:
-                    symbol_result = self._import_symbol(easyeda_data, component_info)
-                    results["symbol"] = symbol_result
-                    self.logger.info(f"Symbol imported: {symbol_result}")
-                except Exception as e:
-                    error_msg = f"Symbol import failed: {e}"
-                    self.logger.error(error_msg)
-                    results["errors"].append(error_msg)
+            with tempfile.TemporaryDirectory() as folder:
+                stage = Path(folder)
+                models = {}
+                if import_3d:
+                    models = self.model_3d_converter.process_component_model(
+                        easyeda_data, info, stage)
+                    if not models:
+                        if not (import_symbol or import_footprint):
+                            raise ValueError("This part has no 3D model.")
+                        result["warnings"].append("No 3D model supplied. Existing files kept.")
+                    elif len(models) == 1:
+                        result["warnings"].append(
+                            f"Only {next(iter(models)).upper()} was downloaded.")
+                # Do not hold a library lock during network requests.
+                phase = "Library"
+                with symbol_lib.LOCK, library_lock(self.lib_base_path):
+                    if import_symbol or import_footprint:
+                        info["footprint_lib_nickname"] = self._get_footprint_lib_nickname()
+                        self._check_registration(info["footprint_lib_nickname"], import_symbol)
+                    files = [(path, self.model_3d_path / path.name)
+                             for path in models.values()]
+                    symbol = footprint = None
+                    if import_footprint:
+                        phase = "Footprint"
+                        extension = next((ext for ext in ("wrl", "step") if ext in models), None)
+                        if not extension:
+                            extension = next((ext for ext in ("wrl", "step")
+                                              if (self.model_3d_path / f"{part}.{ext}").is_file()), None)
+                        footprint = self.footprint_converter._get_footprint_name(info)
+                        content = self.footprint_converter.convert(easyeda_data, info, extension)
+                        fp = stage / f"{footprint}.kicad_mod"
+                        fp.write_text(content, encoding="utf-8")
+                        files.append((fp, self.footprint_lib_path / fp.name))
+                    if import_symbol:
+                        phase = "Symbol"
+                        sym = stage / "library.kicad_sym"
+                        if self.symbol_lib_path.exists():
+                            shutil.copyfile(self.symbol_lib_path, sym)
+                        symbol, converted = self._stage_symbol(easyeda_data, info, sym)
+                        files.append((sym, self.symbol_lib_path))
+                        if import_footprint:
+                            phase = "Pin/pad comparison"
+                            result["validation"], notes = check_connections(converted, content)
+                            result["warnings"].extend(notes)
+                    phase = ("Footprint" if import_footprint and not import_symbol
+                             else "Library")
+                    publish(files)
+                    result.update(symbol=symbol, footprint=footprint, success=True,
+                                  model_3d={k: self.model_3d_path / v.name
+                                            for k, v in models.items()} or None)
+                    result["notifications"] = self._update_library_tables()
+                    result["restart_required"] = self._restart_pending
+        except Exception as exc:
+            self.logger.error(f"{phase} import failed: {exc}", exc_info=True)
+            if result["success"]:
+                result["warnings"].append(f"Files saved. Check library registration: {exc}")
+            else:
+                result["errors"].append(f"{phase} import failed: {exc}")
+        return result
 
-            # Import footprint
-            if import_footprint:
-                try:
-                    footprint_result = self._import_footprint(easyeda_data, component_info)
-                    results["footprint"] = footprint_result
-                    self.logger.info(f"Footprint imported: {footprint_result}")
-                except Exception as e:
-                    error_msg = f"Footprint import failed: {e}"
-                    self.logger.error(error_msg)
-                    results["errors"].append(error_msg)
+    def _import_symbol(self, easyeda_data, component_info):
+        with symbol_lib.LOCK, library_lock(self.lib_base_path):
+            return self._stage_symbol(easyeda_data, component_info, self.symbol_lib_path)[0]
 
-            # Import 3D model
-            if import_3d:
-                try:
-                    model_result = self._import_3d_model(easyeda_data, component_info)
-                    results["model_3d"] = model_result
-                    self.logger.info(f"3D model imported: {model_result}")
-                except Exception as e:
-                    error_msg = f"3D model import failed: {e}"
-                    self.logger.error(error_msg)
-                    results["errors"].append(error_msg)
-
-            # Update library tables
-            notifications = self._update_library_tables()
-            results["notifications"] = notifications
-            # Tells the dialogs a reopen/restart notice is already in
-            # `notifications`, so the generic "reopen the schematic editor"
-            # hint would only repeat it.
-            results["restart_required"] = self._restart_pending
-
-            results["success"] = (
-                (not import_symbol or results["symbol"] is not None) and
-                (not import_footprint or results["footprint"] is not None) and
-                (not import_3d or results["model_3d"] is not None)
-            )
-
-            return results
-
-        except Exception as e:
-            self.logger.error(f"Component import failed: {e}", exc_info=True)
-            results["errors"].append(str(e))
-            raise
-
-    def _import_symbol(
-        self,
-        easyeda_data: Dict[str, Any],
-        component_info: Dict[str, Any]
-    ) -> str:
-        """
-        Import symbol to library
-
-        Args:
-            easyeda_data: EasyEDA component data
-            component_info: Component metadata
-
-        Returns:
-            Symbol name
-
-        Raises:
-            Exception: If import fails
-        """
-        self.logger.info("Importing symbol")
-
-        # One import at a time reads, changes and rewrites the library.
-        with symbol_lib.LOCK:
-            # The part's current name if it's being imported again (so it is
-            # replaced, not duplicated); otherwise a name no other part has.
-            wanted = self.symbol_converter._get_symbol_name(component_info)
-            try:
-                symbol_name = symbol_lib.choose_symbol_name(
-                    self.symbol_lib_path, wanted,
-                    component_info.get("lcsc_id", ""))
-            except symbol_lib.SymbolLibraryError as e:
-                raise IOError(symbol_lib.untouched_message(e))
-            if symbol_name != wanted:
-                self.logger.info(f"Symbol name {wanted!r} -> {symbol_name!r}")
-
-            # Convert symbol
-            symbol_content = self.symbol_converter.convert(
-                easyeda_data, component_info, symbol_name=symbol_name)
-
-            # Save to library
-            self.symbol_converter.save_to_library(
-                symbol_content=symbol_content,
-                library_path=self.symbol_lib_path,
-                append=True
-            )
-
-        return symbol_name
+    def _stage_symbol(self, data, info, path):
+        try:
+            name = symbol_lib.choose_symbol_name(
+                path, self.symbol_converter._get_symbol_name(info), info.get("lcsc_id", ""))
+        except symbol_lib.SymbolLibraryError as exc:
+            raise IOError(symbol_lib.untouched_message(exc).replace(str(path), str(self.symbol_lib_path))) from exc
+        text = self.symbol_converter.convert(data, info, symbol_name=name,
+                                             allow_placeholder=False)
+        self.symbol_converter.save_to_library(text, path, append=True)
+        return name, text
 
     def imported_symbol_ids(self) -> set:
         """LCSC numbers of the parts that have a symbol in the library."""
@@ -256,81 +227,31 @@ class LibraryManager:
             self.logger.warning(f"Could not check for existing files: {e}")
         return found
 
-    def _import_footprint(
-        self,
-        easyeda_data: Dict[str, Any],
-        component_info: Dict[str, Any]
-    ) -> str:
-        """
-        Import footprint to library
-
-        Args:
-            easyeda_data: EasyEDA component data
-            component_info: Component metadata
-
-        Returns:
-            Footprint name
-
-        Raises:
-            Exception: If import fails
-        """
-        self.logger.info("Importing footprint")
-
-        # Convert footprint
-        footprint_content = self.footprint_converter.convert(easyeda_data, component_info)
-        footprint_name = self.footprint_converter._get_footprint_name(component_info)
-
-        # Save to library
-        self.footprint_converter.save_to_library(
-            footprint_content=footprint_content,
-            footprint_name=footprint_name,
-            library_path=self.footprint_lib_path
-        )
-
-        return footprint_name
-
-    def _import_3d_model(
-        self,
-        easyeda_data: Dict[str, Any],
-        component_info: Dict[str, Any]
-    ) -> Dict[str, Path]:
-        """
-        Import 3D models to library
-
-        Args:
-            easyeda_data: EasyEDA component data
-            component_info: Component metadata
-
-        Returns:
-            Dictionary mapping format to file path
-
-        Raises:
-            Exception: If import fails
-        """
-        self.logger.info("Importing 3D model")
-
-        # Download and process models
-        models = self.model_3d_converter.process_component_model(
-            easyeda_data=easyeda_data,
-            component_info=component_info,
-            output_dir=self.model_3d_path
-        )
-
-        # If no models available, create placeholder
-        if not models:
-            lcsc_id = component_info.get("lcsc_id", "unknown")
-            package = component_info.get("package", "Unknown")
-
-            placeholder_path = self.model_3d_path / f"{lcsc_id}.wrl"
-            success = self.model_3d_converter.create_placeholder_model(
-                output_path=placeholder_path,
-                package_name=package
-            )
-
-            if success:
-                models["wrl"] = placeholder_path
-
-        return models
+    def _check_registration(self, footprint_name, with_symbol):
+        """Do not save symbols pointing at a different library with the same name."""
+        shared = self.config.is_shared_library()
+        project = self.project_path.parent
+        directory = self.kicad_config_dir() if shared else project
+        uris = self.config.get_library_uris()
+        rows = [("fp", footprint_name, uris["footprint_lib"])]
+        if with_symbol:
+            rows.append(("sym", self.config.get_library_nicknames()["symbol"],
+                         uris["symbol_lib"]))
+        for kind, name, uri in rows:
+            filename = f"{kind}-lib-table"
+            if shared:
+                shadow = read_lib_uri(project / filename, name)
+                if shadow and not self._same_project_location(shadow, uri):
+                    raise LibTableError(f"Project library {name} hides the shared library. "
+                                        "Choose another nickname in Settings.")
+            if directory is None:
+                continue
+            table = directory / filename
+            outcome = ensure_lib_entry(table, kind, name, uri, "", dry_run=True)
+            if outcome == CONFLICT and not self._same_project_location(
+                    read_lib_uri(table, name), uri):
+                raise LibTableError(f"{name} already points elsewhere in {table}. "
+                                    "Choose another nickname in Settings.")
 
     def _update_library_tables(self) -> List[str]:
         """
@@ -487,11 +408,12 @@ class LibraryManager:
         """Whether two library URIs name the same place in this project."""
         if not uri_a:
             return False
-        project_dir = str(self.project_path.parent)
+        project_dir = self.project_path.parent.resolve()
 
-        def resolved(uri: str) -> str:
+        def resolved(uri: str):
             try:
-                return str(Path(uri.replace("${KIPRJMOD}", project_dir)).resolve())
+                path = Path(uri.replace("${KIPRJMOD}", str(project_dir)))
+                return (project_dir / path).resolve()
             except OSError:
                 return uri
         return resolved(uri_a) == resolved(uri_b)
@@ -504,7 +426,7 @@ class LibraryManager:
         Returns:
             Notification message if user action is needed, None otherwise
         """
-        lib_name = self.config.get("footprint_lib_nickname")
+        lib_name = self._get_footprint_lib_nickname()
         lib_uri = self.config.get_kiprjmod_uris()["footprint_lib"]
         table_path = self.project_path.parent / "fp-lib-table"
 
@@ -602,48 +524,8 @@ class LibraryManager:
         if self.config.is_shared_library():
             return self.config.get_library_nicknames()["footprint"]
 
-        lib_table_path = self.project_path.parent / "fp-lib-table"
-
-        # If fp-lib-table doesn't exist yet, return config default
-        if not lib_table_path.exists():
-            nickname = self.config.get("footprint_lib_nickname")
-            self.logger.debug(f"fp-lib-table not found, using config default: {nickname}")
-            return nickname
-
-        try:
-            # Read fp-lib-table
-            with open(lib_table_path, 'r', encoding='utf-8') as f:
-                content = f.read()
-
-            # Look for library entry that contains our footprint path
-            # Pattern: (lib (name "nickname")...(uri "path/footprints.pretty")...)
-            # We look for entries containing "footprints.pretty" in the URI
-            footprint_lib_name = self.config.get("footprint_lib_name")  # e.g., "footprints.pretty"
-
-            # Match: (lib (name "some_name")... anything ...(uri "...footprints.pretty")...)
-            # We use a more flexible pattern that handles variations
-            lines = content.split('\n')
-            current_lib_name = None
-
-            for line in lines:
-                # Check for lib name
-                name_match = re.search(r'\(name\s+"([^"]+)"', line)
-                if name_match:
-                    current_lib_name = name_match.group(1)
-
-                # Check if this line contains our footprint path
-                if current_lib_name and footprint_lib_name in line:
-                    self.logger.info(f"Found footprint library nickname in fp-lib-table: {current_lib_name}")
-                    return current_lib_name
-
-            # Not found in table, use config default
-            nickname = self.config.get("footprint_lib_nickname")
-            self.logger.debug(f"Footprint library not found in fp-lib-table, using config default: {nickname}")
-            return nickname
-
-        except Exception as e:
-            # On any error, fall back to config default
-            self.logger.warning(f"Failed to parse fp-lib-table: {e}")
-            nickname = self.config.get("footprint_lib_nickname")
-            self.logger.debug(f"Using config default: {nickname}")
-            return nickname
+        default = self.config.get("footprint_lib_nickname")
+        wanted = self.config.get_kiprjmod_uris()["footprint_lib"]
+        rows = library_rows(self.project_path.parent / "fp-lib-table")
+        matches = [name for name, uri in rows if self._same_project_location(uri, wanted)]
+        return default if default in matches or not matches else matches[0]

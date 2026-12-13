@@ -119,6 +119,38 @@ when that's the case:
   them. KiCad 9 picks it up straight away.
 - **Shared library folder:** restart KiCad once after the first import.
 
+### Checking imports
+
+**Basic only** and **In stock** filter the pages loaded so far. Use **Load
+More** to include more matches. **Library…** lists local symbols, footprint
+packages and model files in the selected destination. Filter by part number,
+symbol or package and choose **Search selected** to look up a part again.
+The list reports file presence. It does not certify model geometry or stock.
+
+When importing a symbol and footprint together, the search dialog compares
+pin and pad numbers across all symbol units before saving. It flags repeated
+numbers and numbers found on only one side. Unnumbered pads and non-plated
+holes are excluded. A split pad or stacked pin can legitimately repeat.
+Review any warnings against the datasheet. Equal numbers alone cannot
+verify pin functions, placement or orientation.
+
+For a replacement, the search dialog also shows pin or pad numbers added or
+removed from the existing symbol or same-name footprint. BOM import lists
+existing files and skipped designators, then reports number warnings by part
+after the batch. Review those warnings before using the library.
+
+The importer stages each part before replacing files. If a replacement fails
+it attempts to restore earlier files from that part. KiCad library table
+registration follows file saving and has separate notices. Local imports
+sharing a library folder use a process lock in the system temporary directory.
+This cannot coordinate edits from another machine or another application.
+
+If EasyEDA supplies no model, the symbol and footprint can still be saved
+with a warning. A model-only import then fails. When a listed model cannot
+be downloaded in either format, retry or clear the 3D option. A single
+available format is reported, and the new footprint links to that format.
+Import the footprint and model together to update the link.
+
 ### Inspecting a footprint
 
 **Details…** under the footprint preview opens it in a larger window.

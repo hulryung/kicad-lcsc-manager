@@ -39,6 +39,7 @@ class FootprintConverter:
         self,
         easyeda_data: Dict[str, Any],
         component_info: Dict[str, Any],
+        model_extension="wrl",
     ) -> str:
         """
         Convert EasyEDA footprint data to KiCad .kicad_mod text.
@@ -72,7 +73,9 @@ class FootprintConverter:
         # model (issue #5). Sharing the lcsc_id basename also lets KiCad's STEP
         # exporter locate the sibling .step. Must run before the exporter is
         # constructed — it copies model_3d.name into its output in __init__.
-        if ee_footprint.model_3d is not None:
+        if not model_extension:
+            ee_footprint.model_3d = None
+        elif ee_footprint.model_3d is not None:
             ee_footprint.model_3d.name = lcsc_id
 
         exporter = ExporterFootprintKicad(footprint=ee_footprint)
@@ -84,7 +87,7 @@ class FootprintConverter:
             exporter.export(
                 footprint_full_path=tmp_path,
                 model_3d_path=self.model_uri_base,
-                model_3d_extension="wrl",
+                model_3d_extension=model_extension,
             )
             with open(tmp_path, "r", encoding="utf-8") as f:
                 text = f.read()

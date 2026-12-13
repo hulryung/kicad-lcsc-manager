@@ -74,49 +74,30 @@ class Model3DConverter:
                 "step": ENDPOINT_3D_MODEL_STEP.format(uuid=uuid),
             }
 
-            # Download OBJ file (needed for WRL conversion)
-            obj_content = None
-            if "obj" in model_urls:
-                try:
-                    obj_content = self._download_obj(model_urls["obj"])
-                    if obj_content:
-                        self.logger.info("Downloaded OBJ model successfully")
-                except Exception as e:
-                    self.logger.warning(f"Failed to download OBJ model: {e}")
+            # Downloads may be independently unavailable. A disk write
+            # failure must propagate so the manager can discard the stage.
+            obj_content = self._download_obj(model_urls["obj"])
+            step_content = self._download_step(model_urls["step"])
+            if (step_content and step_content.lstrip().startswith(b"ISO-10303-21;")
+                    and b"END-ISO-10303-21;" in step_content[-1024:]):
+                path = output_dir / f"{lcsc_id}.step"
+                path.write_bytes(step_content)
+                models["step"] = path
 
-            # Download STEP file
-            if "step" in model_urls:
-                step_path = output_dir / f"{lcsc_id}.step"
-                try:
-                    step_content = self._download_step(model_urls["step"])
-                    if step_content:
-                        with open(step_path, 'wb') as f:
-                            f.write(step_content)
-                        models["step"] = step_path
-                        self.logger.info(f"STEP model saved: {step_path}")
-                except Exception as e:
-                    self.logger.warning(f"Failed to download STEP model: {e}")
-
-            # Convert OBJ to WRL (with centering + EE offset)
             if obj_content:
-                wrl_path = output_dir / f"{lcsc_id}.wrl"
-                try:
-                    wrl_content = self._convert_obj_to_wrl(
-                        obj_content=obj_content,
-                        translation_x=model_info["translation_x"],
-                        translation_y=model_info["translation_y"],
-                        translation_z=model_info["translation_z"],
-                    )
-                    if wrl_content:
-                        with open(wrl_path, 'w', encoding='utf-8') as f:
-                            f.write(wrl_content)
-                        models["wrl"] = wrl_path
-                        self.logger.info(f"WRL model saved: {wrl_path}")
-                except Exception as e:
-                    self.logger.warning(f"Failed to convert OBJ to WRL: {e}")
+                wrl_content = self._convert_obj_to_wrl(
+                    obj_content=obj_content,
+                    translation_x=model_info["translation_x"],
+                    translation_y=model_info["translation_y"],
+                    translation_z=model_info["translation_z"],
+                )
+                if wrl_content:
+                    path = output_dir / f"{lcsc_id}.wrl"
+                    path.write_text(wrl_content, encoding="utf-8")
+                    models["wrl"] = path
 
             if not models:
-                self.logger.warning("No 3D models downloaded successfully")
+                raise IOError("No usable 3D model downloaded. Retry or uncheck 3D model.")
 
             return models
 
@@ -229,7 +210,7 @@ class Model3DConverter:
                 timeout=self.timeout,
                 # The same CA bundle as the API calls. Without it these
                 # downloads could fail on certificates where the rest
-                # worked, leaving a placeholder box as the 3D model.
+                # worked.
                 verify=ca_bundle()
             )
 
@@ -261,7 +242,7 @@ class Model3DConverter:
                 timeout=self.timeout,
                 # The same CA bundle as the API calls. Without it these
                 # downloads could fail on certificates where the rest
-                # worked, leaving a placeholder box as the 3D model.
+                # worked.
                 verify=ca_bundle()
             )
 
@@ -363,6 +344,9 @@ class Model3DConverter:
                         face_index.append("-1")
                         coord_index.append(",".join(face_index) + ",")
 
+                if not coord_index or len(points) < 3:
+                    continue
+
                 # ambientIntensity: Rec.601 luminance from Ka
                 try:
                     ka = material.get("ambient_color", ["0.2", "0.2", "0.2"])
@@ -405,7 +389,7 @@ class Model3DConverter:
                 )
                 raw_wrl += shape_str
 
-            return raw_wrl
+            return raw_wrl if raw_wrl != wrl_header else None
 
         except Exception as e:
             self.logger.error(f"Error converting OBJ to WRL: {e}", exc_info=True)
@@ -506,54 +490,3 @@ class Model3DConverter:
             (min(y_vals), max(y_vals)),
             (min(z_vals), max(z_vals)),
         )
-
-    def create_placeholder_model(
-        self,
-        output_path: Path,
-        package_name: str
-    ) -> bool:
-        """
-        Create a placeholder 3D model file
-
-        This creates a simple VRML file as a placeholder when no 3D model is available
-
-        Args:
-            output_path: Path to save placeholder model
-            package_name: Package name for reference
-
-        Returns:
-            True if successful
-        """
-        self.logger.info(f"Creating placeholder model: {output_path}")
-
-        try:
-            output_path.parent.mkdir(parents=True, exist_ok=True)
-
-            # Create simple VRML placeholder
-            vrml_content = f'''#VRML V2.0 utf8
-# Placeholder 3D model for {package_name}
-# Generated by KiCad LCSC Manager
-
-Shape {{
-  appearance Appearance {{
-    material Material {{
-      diffuseColor 0.8 0.8 0.8
-      specularColor 0.5 0.5 0.5
-      shininess 0.5
-    }}
-  }}
-  geometry Box {{
-    size 2 1 0.5
-  }}
-}}
-'''
-
-            with open(output_path, 'w', encoding='utf-8') as f:
-                f.write(vrml_content)
-
-            self.logger.info(f"Placeholder model created: {output_path}")
-            return True
-
-        except Exception as e:
-            self.logger.error(f"Failed to create placeholder model: {e}")
-            return False

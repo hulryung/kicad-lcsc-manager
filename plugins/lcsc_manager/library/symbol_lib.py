@@ -100,6 +100,11 @@ def _read(library_path: Path) -> Optional[str]:
     return text if text.strip() else None
 
 
+def scan_symbols(text: str, path: Path) -> List[Symbol]:
+    """Return offsets into the supplied snapshot without rereading the file."""
+    return _scan(text, str(path))[0]
+
+
 def list_symbols(library_path: Path) -> List[Symbol]:
     """The symbols in a library; [] if it doesn't exist yet.
 
@@ -109,7 +114,7 @@ def list_symbols(library_path: Path) -> List[Symbol]:
     text = _read(library_path)
     if text is None:
         return []
-    return _scan(text, str(library_path))[0]
+    return scan_symbols(text, library_path)
 
 
 def choose_symbol_name(library_path: Path, wanted: str, lcsc_id: str) -> str:

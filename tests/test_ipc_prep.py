@@ -115,6 +115,8 @@ cfgmod._config_instance = Config(config_path=root / "g.json")   # never the user
 wx.MessageBox = lambda *a, **k: wx.OK
 
 from lcsc_manager.dialog_search import LCSCManagerSearchDialog
+from lcsc_manager.dialog_library import LibraryDialog
+from lcsc_manager.library.inventory import PartFiles
 from lcsc_manager.dialog import LCSCManagerDialog, OverwriteConfirmDialog
 from lcsc_manager.dialog_settings import SettingsDialog
 from lcsc_manager.dialog_bom import BomImportDialog, _SummaryDialog
@@ -125,7 +127,8 @@ def search():
     d = LCSCManagerSearchDialog(None, str(pcb))
     d.search_results = [dict(lcsc={{"number": "C1"}}, uuid="C1", title="R", package="0603",
                              price=0.01, stockCount=5, libraryType="Basic")]
-    d._populate_results_list(); d._sort_results(1)
+    d._refresh_results_list(); d._sort_results(1)
+    assert d.results_list.GetItemCount() == 1
     svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="5" height="5"/></svg>'
     d._display_previews(svg, svg, "specs")
     class P:
@@ -133,6 +136,14 @@ def search():
         def Destroy(self): pass
     d._import_progress = P()
     d._import_finish(True, "Import completed!", "C1", True, ["note"], False)
+    return d
+
+def library():
+    d = LibraryDialog(None, {{"C1": PartFiles(["R"], ["0603"], ["STEP"]),
+                             "C2": PartFiles(["C"], ["0402"], [])}}, root)
+    d.query.SetValue("0402")
+    d._refresh()
+    assert d.table.GetItemCount() == 1 and d.table.GetItemText(0) == "C2"
     return d
 
 def settings():
@@ -147,6 +158,7 @@ bom = root / "bom.csv"
 bom.write_text("Comment,Designator,Footprint,LCSC Part #\\n10k,R1,R0603,C25804\\n")
 for label, build in (
         ("search", search),
+        ("library", library),
         ("basic", lambda: LCSCManagerDialog(None, pcb)),
         ("overwrite", lambda: OverwriteConfirmDialog(None, {{"symbol": True}}, "R1")),
         ("settings", settings),

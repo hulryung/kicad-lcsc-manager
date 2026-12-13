@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.11.0] - 2026-12-13
+
+Published as **0.11.0** (KiCad 9 and 10) and **1.11.0** (KiCad 11).
+
+### Added
+- Filter loaded search results by Basic status and stock. Browse imported files in **Library…** and look up a saved part again.
+- Compare pin and pad numbers across units. The search dialog previews numbering changes before replacement. BOM import reports warnings per part and shows files already present.
+- Exercise real library imports and KiCad SVG exports with the optional network suite.
+
+### Fixed
+- Match footprint libraries by resolved path, including wrapped table entries. Stop before writing when another library owns a required nickname.
+- Stage files per part, serialize local writers and roll back failed replacements. Conversion failures no longer substitute generic two-pin symbols or box models.
+- Report unavailable and partial models, reject incomplete STEP data and link a STEP-only download to its actual file.
+
 ## [0.10.0] - 2026-10-22
 
 Published as **0.10.0** (KiCad 9 and 10) and **1.10.0** (KiCad 11).

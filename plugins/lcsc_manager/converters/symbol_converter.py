@@ -45,7 +45,8 @@ class SymbolConverter:
         self,
         easyeda_data: Dict[str, Any],
         component_info: Dict[str, Any],
-        symbol_name: Optional[str] = None
+        symbol_name: Optional[str] = None,
+        allow_placeholder: bool = True
     ) -> str:
         """
         Convert EasyEDA symbol data to KiCad symbol format
@@ -83,6 +84,8 @@ class SymbolConverter:
 
         except Exception as e:
             self.logger.error(f"Symbol conversion failed: {e}", exc_info=True)
+            if not allow_placeholder:
+                raise
             # Fallback to placeholder
             self.logger.warning("Falling back to placeholder symbol")
             return self._create_placeholder_symbol(

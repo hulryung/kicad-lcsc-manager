@@ -14,7 +14,7 @@ views as the `windows-screenshots` artifact. The tests find KiCad's Python
 through `tests/kicad_python.py` (`KICAD_PYTHON` overrides it).
 
 Run everything with `python3 scripts/run-tests.py` (add `--network` for the
-two tests that import real parts from LCSC/EasyEDA). CI runs the same command
+three scripts that import real parts from LCSC/EasyEDA). CI runs the same command
 on every push, and the release workflow runs it before building. Each
 `tests/test_*.py` is also a plain script: `python3 tests/<file>.py`. Run
 `./scripts/bundle-dependencies.sh` once first; it fills
@@ -22,6 +22,13 @@ on every push, and the release workflow runs it before building. Each
 **KiCad's bundled Python** and `kicad-cli` directly — no KiCad window, no GUI
 automation — and are skipped on machines without KiCad:
 
+- `test_import_safety.py` covers download, conversion and write failures,
+  rollback, nickname conflicts, partial models, pin/pad comparisons and BOM
+  reporting in isolated folders.
+- `test_live_library.py` (network only) imports four real parts, checks both
+  model formats, and uses `kicad-cli` on PATH to export symbols and footprints.
+  It checks the resulting SVG files because a zero exit code alone can miss
+  an export failure.
 - `test_kicad_resolves_tables.py` — builds a project through the real
   `LibraryManager`, places a footprint by library nickname, and has
   `kicad-cli pcb drc` resolve it through the tables the plugin wrote (the

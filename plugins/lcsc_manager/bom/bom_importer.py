@@ -38,6 +38,8 @@ class PartImportResult:
     footprint: bool = False
     model_3d: bool = False
     error: str = ""
+    warnings: List[str] = field(default_factory=list)
+    validation: str = ""
 
 
 @dataclass
@@ -160,7 +162,9 @@ class BomImporter:
                 success=bool(result.get("success")),
                 symbol=result.get("symbol") is not None,
                 footprint=result.get("footprint") is not None,
-                model_3d=result.get("model_3d") is not None,
+                model_3d=bool(result.get("model_3d")),
+                warnings=result.get("warnings", []),
+                validation=result.get("validation", ""),
             )
             if not part.success and result.get("errors"):
                 part.error = "; ".join(str(x) for x in result["errors"])

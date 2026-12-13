@@ -22,6 +22,7 @@ except ImportError:
 
 from .api.lcsc_api import ca_bundle, get_api_client, LCSCAPIError, LCSCRateLimitError
 from .library.library_manager import LibraryManager
+from .library.validation import preview_changes
 from .utils.ui import fit_to_screen, status_colour
 from .dialog_footprint_detail import FootprintDetailDialog
 from .utils.webview import new_webview
@@ -60,6 +61,7 @@ class LCSCManagerSearchDialog(wx.Dialog):
         self._svg_cache: Dict[str, Optional[List]] = {}
 
         # Data storage
+        self.visible_results = []
         self.search_results = []  # List of search result dicts
         self.selected_component = None  # Currently selected component
         self.current_page = 1  # Pagination
@@ -185,6 +187,10 @@ class LCSCManagerSearchDialog(wx.Dialog):
         bom_btn.Bind(wx.EVT_BUTTON, self._on_import_bom)
         button_row.Add(bom_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
 
+        library_btn = wx.Button(self, label="Library…")
+        library_btn.Bind(wx.EVT_BUTTON, self._on_library)
+        button_row.Add(library_btn, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 8)
+
         button_row.AddStretchSpacer()
 
         button_sizer = self.CreateStdDialogButtonSizer(wx.OK | wx.CANCEL)
@@ -255,7 +261,15 @@ class LCSCManagerSearchDialog(wx.Dialog):
 
         # Label
         label = self.results_label = wx.StaticText(panel, label="Search Results")
-        sizer.Add(label, 0, wx.EXPAND | wx.ALL, 5)
+        header = wx.BoxSizer(wx.HORIZONTAL)
+        header.Add(label, 1, wx.ALIGN_CENTER_VERTICAL)
+        self.basic_only = wx.CheckBox(panel, label="Basic only")
+        self.in_stock = wx.CheckBox(panel, label="In stock")
+        for control in (self.basic_only, self.in_stock):
+            control.SetToolTip("Filter loaded results. Load More adds another page.")
+            control.Bind(wx.EVT_CHECKBOX, lambda event: self._refresh_results_list())
+            header.Add(control, 0, wx.ALIGN_CENTER_VERTICAL | wx.LEFT, 6)
+        sizer.Add(header, 0, wx.EXPAND | wx.ALL, 5)
 
         # Results list
         self.results_list = wx.ListCtrl(
@@ -595,7 +609,7 @@ class LCSCManagerSearchDialog(wx.Dialog):
             # previous search that is no longer shown (issue #16 made
             # search → import → search → import the normal flow).
             self.search_results = list(results)
-            self.selected_component = None
+            self._clear_selection()
             self._search_query = (search_text, package)
         else:
             self.search_results.extend(results)
@@ -614,18 +628,32 @@ class LCSCManagerSearchDialog(wx.Dialog):
                 wx.OK | wx.ICON_INFORMATION
             )
 
+    def _clear_selection(self):
+        self.selected_component = None
+        self.preview_thread_id += 1
+        self._display_previews(None, None, "", placeholder_msg="Select a component")
+
     def _update_results_label(self):
         count = len(self.search_results)
-        self.results_label.SetLabel(
-            f"Search Results ({count})" if count else "Search Results")
+        shown = len(self.visible_results)
+        suffix = f" ({shown}/{count})" if shown != count else (f" ({count})" if count else "")
+        self.results_label.SetLabel("Search Results" + suffix)
 
     def _refresh_results_list(self):
         """Rebuild the list from search_results, keeping the selection on
         the same part (rows move when sorting or loading more)."""
+        self.visible_results = [
+            row for row in self.search_results
+            if (not self.basic_only.GetValue() or row.get("libraryType") == "Basic")
+            and (not self.in_stock.GetValue() or (row.get("stockCount") or 0) > 0)
+        ]
+        if self.selected_component and not any(
+                row is self.selected_component for row in self.visible_results):
+            self._clear_selection()
         self.results_list.DeleteAllItems()
         self._populate_results_list()
         self._update_results_label()
-        for index, result in enumerate(self.search_results):
+        for index, result in enumerate(self.visible_results):
             if result is self.selected_component:
                 # The part is already selected and previewed; don't reload.
                 self._restoring_selection = True
@@ -638,7 +666,7 @@ class LCSCManagerSearchDialog(wx.Dialog):
 
     def _populate_results_list(self):
         """Populate results list with search results"""
-        for result in self.search_results:
+        for result in self.visible_results:
             index = self.results_list.GetItemCount()
 
             # Get data from result. "lcsc" can be present but null.
@@ -725,11 +753,11 @@ class LCSCManagerSearchDialog(wx.Dialog):
         if self._restoring_selection:
             return
         index = event.GetIndex()
-        if index < 0 or index >= len(self.search_results):
+        if index < 0 or index >= len(self.visible_results):
             return
 
         # Get selected result
-        result = self.search_results[index]
+        result = self.visible_results[index]
         self.selected_component = result
 
         # Increment thread ID to invalidate previous requests
@@ -1112,6 +1140,25 @@ class LCSCManagerSearchDialog(wx.Dialog):
         self.dest_scope_label.SetForegroundColour(scope_color)
         self.Layout()
 
+    def _on_library(self, event):
+        from .dialog_library import LibraryDialog
+        from .library.inventory import inventory
+
+        try:
+            parts = inventory(self.library_manager)
+        except Exception as exc:
+            wx.MessageBox(str(exc), "Cannot read library", wx.OK | wx.ICON_ERROR)
+            return
+        with LibraryDialog(self, parts, self.library_manager.lib_base_path) as dialog:
+            if dialog.ShowModal() != wx.ID_OK:
+                return
+            part = dialog.selected
+        self.name_input.SetValue(part)
+        self.package_input.SetValue("")
+        self.basic_only.SetValue(False)
+        self.in_stock.SetValue(False)
+        self._on_search(None)
+
     def _on_import_bom(self, event):
         """Handle 'Import BOM…' - pick a BOM file and batch-import its parts."""
         wildcard = (
@@ -1256,15 +1303,17 @@ class LCSCManagerSearchDialog(wx.Dialog):
 
             # Back on the GUI thread: a part that's already in the library
             # is only replaced once the user has agreed.
+            notes = preview_changes(self.library_manager, component_info,
+                                    import_symbol, import_footprint)
             wx.CallAfter(self._import_confirm, component_info, display_id,
-                         import_symbol, import_footprint, import_3d)
+                         import_symbol, import_footprint, import_3d, notes)
 
         except Exception as e:
             logger.error(f"Import failed: {e}", exc_info=True)
             wx.CallAfter(self._import_finish, False, f"Import failed:\n{str(e)}")
 
     def _import_confirm(self, component_info, display_id, import_symbol,
-                        import_footprint, import_3d):
+                        import_footprint, import_3d, notes=()):
         """Ask before replacing a part that's already in the library, then
         run the import (called on main thread)."""
         try:
@@ -1280,17 +1329,20 @@ class LCSCManagerSearchDialog(wx.Dialog):
             ("footprint", "footprint", import_footprint),
             ("model_3d", "3D model", import_3d),
         ) if wanted and existing.get(key)]
-        if replaced:
+        if replaced or notes:
+            lines = [f"{display_id} — review before importing"]
+            if replaced:
+                lines.append(f"Replace existing {', '.join(replaced)}, including your edits?")
+            lines.extend(notes)
+            if not replaced:
+                lines.append("Import anyway?")
             answer = wx.MessageBox(
-                f"{display_id} is already in your library "
-                f"({', '.join(replaced)}).\n\n"
-                "Importing it again replaces what's there, including any "
-                "changes you made to it. Replace?",
-                "Already Imported",
+                "\n\n".join(lines),
+                "Already Imported" if replaced else "Check pin and pad numbers",
                 wx.YES_NO | wx.NO_DEFAULT | wx.ICON_QUESTION,
                 self._import_progress or self)
             if answer != wx.YES:
-                logger.info(f"Import of {display_id} cancelled: already in library")
+                logger.info(f"Import of {display_id} cancelled during review")
                 if self._import_progress:
                     self._import_progress.Destroy()
                     self._import_progress = None
@@ -1333,7 +1385,10 @@ class LCSCManagerSearchDialog(wx.Dialog):
             if result.get("footprint"):
                 lines.append("Footprint: OK")
             if result.get("model_3d"):
-                lines.append("3D Model: OK")
+                lines.append("3D model: " + ", ".join(k.upper() for k in result["model_3d"]))
+            if result.get("validation"):
+                lines.append(result["validation"])
+            lines.extend(result.get("warnings", []))
 
             errors = result.get("errors") or []
             if errors:
@@ -1372,7 +1427,12 @@ class LCSCManagerSearchDialog(wx.Dialog):
 
         if self._import_progress:
             # Update to 100% with result message, user clicks OK to dismiss
-            self._import_progress.Update(100, message)
+            # A long list of pin numbers can exceed the native progress dialog.
+            if len(message) > 300 or message.count("\n") > 6:
+                wx.MessageBox(message, "Import report", wx.OK | wx.ICON_INFORMATION,
+                              self._import_progress)
+            else:
+                self._import_progress.Update(100, message)
             self._import_progress.Destroy()
             self._import_progress = None
 

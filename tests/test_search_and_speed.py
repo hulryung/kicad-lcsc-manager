@@ -372,6 +372,18 @@ def step_sort():
     event = wx.ListEvent(wx.wxEVT_LIST_COL_CLICK); event.SetColumn(3)
     dlg._on_column_click(event)
     out("sorted:", dlg.results_list.GetItemText(0), state()[2:4])
+def step_filters():
+    dlg.in_stock.SetValue(True)
+    dlg.selected_component["libraryType"] = "Extended"
+    dlg.basic_only.SetValue(True)
+    dlg._refresh_results_list()
+    out("filtered:", state()[:4])
+    dlg.results_list.Select(0)
+def after_filters():
+    out("selected filtered:", state()[2:4])
+    dlg.in_stock.SetValue(False)
+    dlg.basic_only.SetValue(False)
+    dlg._refresh_results_list()
 def step_stale():
     search("slow", (0.6, rows("S", 3)))
     fake.plan.append((0.0, rows("F", 2)))
@@ -397,7 +409,7 @@ def after_close():
     out("off gui thread:", fake.off_gui_thread)
 
 STEPS = [step_first, after_first, step_failed, after_failed, step_more, after_more,
-         step_more_fails, after_more_fails, step_sort, step_stale, after_stale,
+         step_more_fails, after_more_fails, step_sort, step_filters, after_filters, step_stale, after_stale,
          step_empty, after_empty, step_close, after_close]
 
 def run(index, tries=0):
@@ -444,6 +456,8 @@ def test_search_dialog_under_kicad_python():
         "more failed: 2 25 ('res', '', 3)",
         # Sorting by price moves the rows; the selection follows its part.
         "sorted: A19 ('A3', 'A3')",
+        "filtered: (22, 25, None, None)",
+        "selected filtered: ('A19', 'A19')",
         # A slower, older search can't overwrite a newer one's results.
         "stale: (2, 2) F1",        # (still sorted by price)
         # A search that finds nothing empties the list and the selection.

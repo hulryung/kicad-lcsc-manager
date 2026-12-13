@@ -57,7 +57,7 @@ _atomic_write = atomic_write_text
 
 
 def ensure_lib_entry(table_path: Path, kind: str, nickname: str, uri: str,
-                     descr: str, backup: bool = True) -> str:
+                     descr: str, backup: bool = True, dry_run: bool = False) -> str:
     """
     Make sure `table_path` maps `nickname` to `uri`.
 
@@ -67,6 +67,7 @@ def ensure_lib_entry(table_path: Path, kind: str, nickname: str, uri: str,
         nickname: library nickname
         uri: library URI, written verbatim (may contain ${VARS})
         descr: description; OWNER_TAG is prepended if missing
+        dry_run: report the outcome without touching any file.
         backup: keep a one-time copy of the table before its first edit.
             On for KiCad's global tables; off for a project's own, which
             are small, usually under version control, and would otherwise
@@ -88,6 +89,8 @@ def ensure_lib_entry(table_path: Path, kind: str, nickname: str, uri: str,
         descr = f"{OWNER_TAG} {descr}"
 
     if not table_path.exists():
+        if dry_run:
+            return ADDED
         table_path.parent.mkdir(parents=True, exist_ok=True)
         _atomic_write(table_path, f"({header}\n\t(version 7)\n"
                                   f"{_entry_line(nickname, uri, descr)})\n")
@@ -97,31 +100,33 @@ def ensure_lib_entry(table_path: Path, kind: str, nickname: str, uri: str,
     if not text.lstrip().startswith("(" + header):
         raise LibTableError(f"{table_path} is not a {header}")
 
-    lines = text.splitlines(keepends=True)
-    for index, line in enumerate(lines):
+    for start, line in list(_rows(text)):
         match = _NAME_RE.match(line)
         if not match or _unescape(match.group(1)) != nickname:
             continue
         uri_match = _URI_RE.search(line)
         if uri_match is None:
             raise LibTableError(
-                f"the {nickname} row in {table_path} spans several lines")
+                f"the {nickname} row in {table_path} has no readable URI")
         if _unescape(uri_match.group(1)) == uri:
             return PRESENT
         descr_match = _DESCR_RE.search(line)
         if not descr_match or OWNER_TAG not in _unescape(descr_match.group(1)):
             return CONFLICT
+        if dry_run:
+            return UPDATED
         if backup:
             _backup_once(table_path)
         new_line = (line[:uri_match.start(1)] + _escape(uri)
                     + line[uri_match.end(1):])
-        lines[index] = new_line
-        _atomic_write(table_path, "".join(lines))
+        _atomic_write(table_path, text[:start] + new_line + text[start + len(line):])
         return UPDATED
 
     close = text.rstrip().rfind(")")
     if close < 0:
         raise LibTableError(f"{table_path} has no closing parenthesis")
+    if dry_run:
+        return ADDED
     body = text[:close].rstrip("\n\t ") + "\n"
     if backup:
         _backup_once(table_path)
@@ -137,13 +142,35 @@ def _backup_once(table_path: Path) -> None:
         shutil.copy2(table_path, backup)
 
 
+def _rows(text):
+    """Find complete top-level rows regardless of wrapping or adjacent rows."""
+    depth = 0
+    for match in re.finditer(_STRING + r'|[()"]', text):
+        token = match.group()
+        if token == "(":
+            depth += 1
+            if depth == 2:
+                start = match.start()
+        elif token == ")":
+            if depth == 2:
+                yield start, text[start:match.end()]
+            depth -= 1
+        if token == '"' or depth < 0:
+            raise LibTableError("Malformed library table")
+    if depth:
+        raise LibTableError("Unclosed library table")
+
+
+def library_rows(table_path: Path):
+    """Yield nickname and URI from each complete library row."""
+    if table_path.is_file():
+        for _, row in _rows(table_path.read_text(encoding="utf-8")):
+            name = _NAME_RE.match(row)
+            uri = _URI_RE.search(row)
+            if name and uri:
+                yield _unescape(name[1]), _unescape(uri[1])
+
+
 def read_lib_uri(table_path: Path, nickname: str):
-    """Return the URI a table maps `nickname` to, or None."""
-    if not table_path.exists():
-        return None
-    for line in table_path.read_text(encoding="utf-8").splitlines():
-        match = _NAME_RE.match(line)
-        if match and _unescape(match.group(1)) == nickname:
-            uri_match = _URI_RE.search(line)
-            return _unescape(uri_match.group(1)) if uri_match else None
-    return None
+    """Return the URI a table maps to the nickname, or None."""
+    return next((uri for name, uri in library_rows(table_path) if name == nickname), None)

@@ -10,6 +10,7 @@ import threading
 import wx
 
 from .bom.bom_importer import BomImporter, BomImportOptions
+from .library.inventory import inventory
 from .utils.ui import fit_to_screen, status_colour
 from .utils.logger import get_logger
 from .utils.session import REOPEN_HINT
@@ -40,7 +41,7 @@ class BomImportDialog(wx.Dialog):
         self.imported_parts = []
 
         self._create_ui(default_options)
-        fit_to_screen(self, (760, 560), (640, 440))
+        fit_to_screen(self, (900, 560), (640, 440))
         self.CenterOnParent()
 
     # -- UI ------------------------------------------------------------------
@@ -61,6 +62,13 @@ class BomImportDialog(wx.Dialog):
         header.SetFont(f)
         main.Add(header, 0, wx.ALL, 10)
 
+        if r.skipped_designators:
+            missing = wx.StaticText(self, label="Missing LCSC number: " +
+                                    ", ".join(r.skipped_designators),
+                                    style=wx.ST_ELLIPSIZE_END)
+            missing.SetToolTip(", ".join(r.skipped_designators))
+            main.Add(missing, 0, wx.EXPAND | wx.LEFT | wx.RIGHT | wx.BOTTOM, 10)
+
         for w in r.warnings:
             wl = wx.StaticText(self, label="⚠ " + w)
             wl.SetForegroundColour(status_colour("warn"))
@@ -76,6 +84,7 @@ class BomImportDialog(wx.Dialog):
         self.list.InsertColumn(2, "Designators", width=200)
         self.list.InsertColumn(3, "Comment", width=140)
         self.list.InsertColumn(4, "Footprint", width=140)
+        self.list.InsertColumn(5, "Already saved", width=220)
 
         for idx, entry in enumerate(r.entries):
             self.list.InsertItem(idx, entry.lcsc_id)
@@ -85,6 +94,7 @@ class BomImportDialog(wx.Dialog):
             self.list.SetItem(idx, 4, entry.footprint)
             if self._has_checks:
                 self.list.CheckItem(idx, True)
+        self._refresh_inventory()
         main.Add(self.list, 1, wx.EXPAND | wx.LEFT | wx.RIGHT, 10)
 
         if self._has_checks:
@@ -122,6 +132,18 @@ class BomImportDialog(wx.Dialog):
         main.Add(btn_row, 0, wx.EXPAND | wx.ALL, 10)
 
         self.SetSizer(main)
+
+    def _refresh_inventory(self):
+        try:
+            parts = inventory(self.library_manager)
+        except Exception as exc:
+            logger.warning(f"Cannot read library: {exc}")
+            parts = None
+        for idx, entry in enumerate(self.parse_result.entries):
+            status = "Unknown" if parts is None else "—"
+            if parts and entry.lcsc_id in parts:
+                status = parts[entry.lcsc_id].summary()
+            self.list.SetItem(idx, 5, status)
 
     def _check_all(self, value):
         for idx in range(self.list.GetItemCount()):
@@ -190,7 +212,8 @@ class BomImportDialog(wx.Dialog):
             existing = [e for e in selected if already_there(e)]
         except Exception as e:
             logger.warning(f"Could not check for existing parts: {e}")
-            return selected
+            wx.MessageBox(str(e), "Cannot check existing parts", wx.OK | wx.ICON_ERROR)
+            return []
         if not existing:
             return selected
 
@@ -257,6 +280,7 @@ class BomImportDialog(wx.Dialog):
             self._progress = None
 
         self.imported_parts.extend(summary.imported)
+        self._refresh_inventory()
 
         # Untick rows that imported so a follow-up Import in this dialog
         # continues with just the remaining parts.
@@ -300,6 +324,13 @@ class BomImportDialog(wx.Dialog):
             for r in failed:
                 lines.append("  {id}: {err}".format(id=r.lcsc_id, err=r.error))
             lines.append("")
+
+        checked = [part for part in ok if part.validation]
+        if checked:
+            lines.append(f"Pin/pad numbers checked for {len(checked)} part(s).")
+        for part in ok:
+            if part.warnings:
+                lines.append(f"{part.lcsc_id}: " + " / ".join(part.warnings))
 
         for note in summary.notifications:
             lines.append(note)

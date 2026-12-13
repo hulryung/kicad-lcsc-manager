@@ -129,7 +129,7 @@ def test_component(client: LCSCAPIClient, lcsc_id: str, expected_pads: int,
     assert "(module kicad_lcsc_manager:" in ours, (
         f"{lcsc_id}: missing kicad_lcsc_manager: package_lib token"
     )
-    print(f"  ✓ {our_pads} pads, output matches upstream after normalization")
+    print(f"{lcsc_id} matches upstream with {our_pads} pads: PASS")
 
 
 if __name__ == "__main__":

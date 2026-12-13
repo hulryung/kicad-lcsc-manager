@@ -215,7 +215,14 @@ def _import_component(lcsc_id: str, project_path: Path) -> None:
             return
 
         progress.Update(50, "Converting component...")
-        results = LibraryManager(project_path).import_component(
+        manager = LibraryManager(project_path)
+        if any(manager.find_existing(component.get("lcsc_id") or lcsc_id).values()):
+            if wx.MessageBox(f"Replace existing files for {lcsc_id}, including edits?",
+                             "Already imported", wx.YES_NO | wx.NO_DEFAULT |
+                             wx.ICON_QUESTION, progress) != wx.YES:
+                progress.Destroy()
+                return
+        results = manager.import_component(
             easyeda_data=component["easyeda_data"],
             component_info=component,
         )
@@ -225,9 +232,11 @@ def _import_component(lcsc_id: str, project_path: Path) -> None:
         progress = None
 
         if results.get("success"):
+            notes = [results.get("validation", ""), *results.get("warnings", []),
+                     *results.get("notifications", [])]
             wx.MessageBox(
-                f"Component {lcsc_id} imported successfully!\n\n"
-                f"Library location:\n{project_path.parent / 'libs' / 'lcsc'}",
+                f"Component {lcsc_id} imported successfully!\n{manager.lib_base_path}\n"
+                + "\n".join(notes),
                 "Success",
                 wx.OK | wx.ICON_INFORMATION
             )

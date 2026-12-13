@@ -673,7 +673,11 @@ class LCSCManagerDialog(wx.Dialog):
                 if results.get("footprint"):
                     message_parts.append(f"✓ Footprint: {results['footprint']}")
                 if results.get("model_3d"):
-                    message_parts.append(f"✓ 3D Model")
+                    message_parts.append("3D model: " + ", ".join(
+                        k.upper() for k in results["model_3d"]))
+                if results.get("validation"):
+                    message_parts.append(results["validation"])
+                message_parts.extend(results.get("warnings", []))
 
                 # Only show warnings if any
                 if results.get("errors"):
