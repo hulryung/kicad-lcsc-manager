@@ -9,9 +9,9 @@
   },
   "packages": {
     "url": "https://raw.githubusercontent.com/hulryung/kicad-lcsc-manager/main/packages.json",
-    "sha256": "1afca3120dccc0802b4c8382ad65dcc633fa661528afbd25f5cccfbb17330a67",
-    "update_time_utc": "2026-12-13 14:34:13",
-    "update_timestamp": 1797172453
+    "sha256": "d7dfe654eec735e58b433de1d04744ba7509c80d3b5446389109f4c18c7bf2a1",
+    "update_time_utc": "2026-12-13 16:43:41",
+    "update_timestamp": 1797180221
   },
   "resources": {
     "url": "https://github.com/hulryung/kicad-lcsc-manager/raw/main/resources.zip",
