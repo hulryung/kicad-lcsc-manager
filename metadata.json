@@ -28,6 +28,27 @@
   ],
   "versions": [
     {
+      "version": "1.11.0",
+      "status": "stable",
+      "runtime": "ipc",
+      "kicad_version": "10.99",
+      "download_url": "https://github.com/hulryung/kicad-lcsc-manager/releases/download/v0.11.0/kicad-lcsc-manager-1.11.0-ipc.zip",
+      "download_sha256": "c8a2d0e7dc58315dbe1bf31145ae03c03ebbd231f5c9c0a895299ae677df243b",
+      "download_size": 607272,
+      "install_size": 1926086
+    },
+    {
+      "version": "0.11.0",
+      "status": "stable",
+      "runtime": "swig",
+      "kicad_version": "9.0",
+      "kicad_version_max": "10.99",
+      "download_url": "https://github.com/hulryung/kicad-lcsc-manager/releases/download/v0.11.0/kicad-lcsc-manager-0.11.0.zip",
+      "download_sha256": "2ba6b4988a54b2eaf89a1dbd63fe0846ca635265239d2f77243f8df32e769c61",
+      "download_size": 606454,
+      "install_size": 1924959
+    },
+    {
       "version": "1.10.0",
       "status": "stable",
       "runtime": "ipc",
