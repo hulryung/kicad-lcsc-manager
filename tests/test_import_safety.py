@@ -156,6 +156,17 @@ def test_inventory_and_preview(tmp):
     assert path.read_bytes() == snapshot
 
 
+def test_preview_of_a_damaged_footprint(tmp):
+    """0.12.0 could write such a file, and then refused to replace it."""
+    lm, data, info = fixture(tmp)
+    assert lm.import_component(data, info)["success"]
+    path = next(lm.footprint_lib_path.glob("*.kicad_mod"))
+    path.write_text('(module x (layer F.Cu)\n\t(pad 1) smd rect (at 0 0))\n)')
+    notes = preview_changes(lm, dict(info, easyeda_data=data), True, True)
+    assert any("existing footprint can't be read" in note for note in notes), notes
+    assert lm.import_component(data, info)["success"] and "(pad 1)" not in path.read_text()
+
+
 def test_bom_warnings(tmp):
     lm, data, info = fixture(tmp)
 

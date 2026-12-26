@@ -8,18 +8,24 @@ ExporterFootprintKicad emits S-expressions via plain string templates —
 no external Python deps, no KicadModTree.
 """
 import os
-import re
 import tempfile
 from typing import Dict, Any
 from pathlib import Path
 
-from ..utils.files import atomic_write_text
+from ..utils.files import atomic_write_text, sexpr_escape
 from ..utils.logger import get_logger
 from .symbol_converter import sanitize_name
 from ..vendor.easyeda2kicad.easyeda.easyeda_importer import EasyedaFootprintImporter
 from ..vendor.easyeda2kicad.kicad.export_kicad_footprint import ExporterFootprintKicad
 
 logger = get_logger()
+
+# Stands in for the footprint's name while upstream's templates run.
+_NAME_TOKEN = "LCSC_FOOTPRINT_NAME"
+
+
+def _quoted(value) -> str:
+    return f'"{sexpr_escape(value)}"'
 
 
 class FootprintConverter:
@@ -64,7 +70,8 @@ class FootprintConverter:
         # Force the on-disk name to match our existing naming scheme
         # (LCSC_ID_PACKAGE), so symbol→footprint linkage and the existing
         # path layout keep working.
-        ee_footprint.info.name = self._get_footprint_name(component_info)
+        name = self._get_footprint_name(component_info)
+        self._quote_values(ee_footprint, lcsc_id)
 
         # Align the 3D model reference with the file Model3DConverter actually
         # writes to disk: "<lcsc_id>.wrl" / "<lcsc_id>.step". Upstream names the
@@ -83,50 +90,56 @@ class FootprintConverter:
         # Upstream's export() writes to disk. Round-trip through a
         # tempfile to avoid forking upstream's templating code.
         with tempfile.TemporaryDirectory() as tmp:
-            tmp_path = os.path.join(tmp, f"{ee_footprint.info.name}.kicad_mod")
+            tmp_path = os.path.join(tmp, "footprint.kicad_mod")
             exporter.export(
                 footprint_full_path=tmp_path,
-                model_3d_path=self.model_uri_base,
+                model_3d_path=sexpr_escape(self.model_uri_base),
                 model_3d_extension=model_extension,
             )
             with open(tmp_path, "r", encoding="utf-8") as f:
                 text = f.read()
 
-        text = self._postprocess(text, lcsc_id)
+        text = self._insert_name(text, name)
         self.logger.info(f"Footprint conversion completed: {lcsc_id}")
         return text
 
-    # ─── post-processing ──────────────────────────────────────────────
+    # ─── making upstream's output loadable ────────────────────────────
 
-    def _postprocess(self, text: str, lcsc_id: str) -> str:
+    def _quote_values(self, ee_footprint, lcsc_id: str) -> None:
         """
-        Adjustments applied after upstream emits text:
+        Escape the EasyEDA strings before upstream's templates insert them.
 
-        - rewrite the `package_lib` token from upstream's hardcoded
-          "easyeda2kicad" to our plugin name so generated files are
-          attributable to us
-        - normalise pad numbers of form `NAME(NUMBER)` → `NUMBER`
-          (upstream sometimes leaves the EasyEDA-style "VCC(3)" string
-          on certain BGA / connector parts).
+        The templates write pad numbers, drawing texts and the footprint name
+        without quotes, and the description, manufacturer and MPN in quotes
+        but unescaped. An empty pad number, a text with a space, a package
+        such as "SOT-23(TO-236)" or a `3.5"` in the description then gives a
+        footprint KiCad can't load, and kicad-cli refuses the whole library.
         """
-        text = text.replace("easyeda2kicad:", "kicad_lcsc_manager:", 1)
-        text = self._normalize_pad_numbers(text, lcsc_id)
-        return text
+        info = ee_footprint.info
+        info.name = _NAME_TOKEN         # see _insert_name
+        for field in ("lcsc_id", "manufacturer", "mpn", "description"):
+            setattr(info, field, sexpr_escape(getattr(info, field)))
+        for text in ee_footprint.texts:
+            text.text = _quoted(text.text)
+        for pad in ee_footprint.pads:
+            number = str(pad.number)
+            if "(" in number and ")" in number:
+                # EasyEDA's "VCC(3)" means pad 3. Upstream does this too, but
+                # it would drop the quotes along with the name.
+                number = number.split("(")[1].split(")")[0]
+                self.logger.debug(
+                    f"{lcsc_id}: normalized pad number {pad.number!r} → {number!r}")
+            pad.number = _quoted(number)
 
     @staticmethod
-    def _normalize_pad_numbers(text: str, lcsc_id: str) -> str:
-        """Strip `NAME(N)` decoration from `(pad ...)` lines."""
-        def _sub(match: "re.Match[str]") -> str:
-            pad_num = match.group(1)
-            stripped = re.sub(r"^[^(]+\((\d+)\)$", r"\1", pad_num)
-            if stripped != pad_num:
-                logger = get_logger("footprint_converter")
-                logger.debug(
-                    f"{lcsc_id}: normalized pad number {pad_num!r} → {stripped!r}"
-                )
-            return f"(pad {stripped} "
-        # Pad line shapes: (pad NUMBER type shape …) or (pad "NUMBER" …)
-        return re.sub(r'\(pad\s+"?([^"\s]+)"?\s+', _sub, text)
+    def _insert_name(text: str, name: str) -> str:
+        """Put the quoted name where upstream wrote the token, under our
+        library name so generated files are attributable to us."""
+        return (text
+                .replace(f"easyeda2kicad:{_NAME_TOKEN} ",
+                         _quoted(f"kicad_lcsc_manager:{name}") + " ", 1)
+                .replace(f"(fp_text value {_NAME_TOKEN} ",
+                         f"(fp_text value {_quoted(name)} ", 1))
 
     # ─── naming + save helpers (used by library_manager) ─────────────
 

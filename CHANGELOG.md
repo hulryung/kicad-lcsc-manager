@@ -5,6 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+- **Footprints KiCad couldn't load.** A package name with parentheses such as `SOT-23(TO-236)`, a double quote in the description or manufacturer (`3.5" TFT`), a pad without a number, or a drawing text with a space produced a `.kicad_mod` that KiCad rejects. These values are now quoted and escaped. Import an affected part again to replace its file.
+- **Settings could be lost.** After a typo in a hand-edited `config.json` or `.lcsc_manager.json`, the next Save replaced the whole file; the unreadable one is now kept as `<name>.bak`. A Global save that failed was reported as saved; the Settings dialog now shows the error. A home folder that can't be written to no longer stops the plugin from opening.
+- **A library table that is a symbolic link** (KiCad settings in a dotfiles folder) was replaced by a plain file. The file it points to is now updated, and keeps its permissions.
+- **An error from JLCPCB's search** was shown as "No components found"; the message now says what JLCPCB answered.
+- **A preview that timed out** stayed "Not available in EasyEDA" for the rest of the session. It is now fetched again the next time the part is selected.
+
 ## [0.12.0] - 2026-12-14
 
 Published as **0.12.0** (KiCad 9 and 10) and **1.12.0** (KiCad 11).

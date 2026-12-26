@@ -863,8 +863,8 @@ class LCSCManagerSearchDialog(wx.Dialog):
                 return
 
             # Check cache - show immediately if available
-            if lcsc_id in self.preview_cache:
-                cached = self.preview_cache[lcsc_id]
+            cached = self.preview_cache.get(lcsc_id)
+            if cached and cached['svgs_loaded']:
                 if thread_id == self.preview_thread_id:
                     wx.CallAfter(
                         self._display_previews,
@@ -878,6 +878,9 @@ class LCSCManagerSearchDialog(wx.Dialog):
 
             # Step 1: Fetch SVGs (fast) and display immediately
             svgs = self._fetch_easyeda_svgs(lcsc_id)
+            # _fetch_easyeda_svgs remembers every answer from EasyEDA, also
+            # "no drawings". Without one the request itself failed.
+            svgs_loaded = lcsc_id in self._svg_cache or not self._previews_enabled
 
             if thread_id != self.preview_thread_id:
                 return
@@ -896,8 +899,10 @@ class LCSCManagerSearchDialog(wx.Dialog):
                         footprint_bbox = entry.get("bbox")
 
             # Show SVG previews right away (before waiting for component data)
-            symbol_msg = "" if symbol_svg else ("Not available in EasyEDA" if not svgs else "No symbol preview")
-            footprint_msg = "" if footprint_svg else ("Not available in EasyEDA" if not svgs else "No footprint preview")
+            missing = ("Not available in EasyEDA" if svgs_loaded else
+                       "Couldn't load the preview. Select another part, then this one again.")
+            symbol_msg = "" if symbol_svg else (missing if not svgs else "No symbol preview")
+            footprint_msg = "" if footprint_svg else (missing if not svgs else "No footprint preview")
 
             if thread_id == self.preview_thread_id:
                 wx.CallAfter(
@@ -910,7 +915,8 @@ class LCSCManagerSearchDialog(wx.Dialog):
                 )
 
             # Step 2: Fetch component data (slow - involves rate-limited API calls)
-            component_data = self.api_client.search_component(lcsc_id)
+            component_data = ((cached or {}).get('component_data')
+                              or self.api_client.search_component(lcsc_id))
 
             if thread_id != self.preview_thread_id:
                 return
@@ -931,8 +937,11 @@ class LCSCManagerSearchDialog(wx.Dialog):
                     f"Many JLCPCB catalog parts lack EasyEDA CAD models — {advice}"
                 )
 
-            # Cache everything
+            # Cache everything. After a failed SVG request the component data
+            # is still good for the import, but the drawings are asked for
+            # again the next time the part is selected.
             self.preview_cache[lcsc_id] = {
+                'svgs_loaded': svgs_loaded,
                 'symbol_svg': symbol_svg,
                 'footprint_svg': footprint_svg,
                 'symbol_bbox': symbol_bbox,

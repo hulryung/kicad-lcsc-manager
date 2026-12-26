@@ -351,6 +351,16 @@ class LCSCAPIClient:
             if session:
                 session.close()
 
+    @staticmethod
+    def _check_jlcpcb_answer(response: Dict) -> None:
+        """JLCPCB reports its own errors in the body of an HTTP 200. A search
+        that finds nothing still has code 200 (with an empty list), so any
+        other code means the lookup failed, not that no part matched."""
+        if response.get("code") != 200:
+            reason = response.get("message") or response.get("msg") or "no reason given"
+            raise LCSCAPIError(
+                f"JLCPCB answered with error {response.get('code')}: {reason}")
+
     def _get_jlcpcb_info(self, lcsc_id: str,
                          swallow_errors: bool = True) -> Optional[Dict[str, Any]]:
         """
@@ -378,9 +388,7 @@ class LCSCAPIClient:
                 max_retries=1 if swallow_errors else 3
             )
 
-            if response.get("code") != 200:
-                logger.warning(f"JLCPCB API returned code: {response.get('code')}")
-                return None
+            self._check_jlcpcb_answer(response)
 
             # Extract component list
             components = response.get("data", {}).get("componentPageInfo", {}).get("list", [])
@@ -684,9 +692,7 @@ class LCSCAPIClient:
                 }
             )
 
-            if response.get("code") != 200:
-                logger.warning(f"JLCPCB search failed: {response.get('msg', 'Unknown error')}")
-                return []
+            self._check_jlcpcb_answer(response)
 
             data = response.get("data", {})
             component_page_info = data.get("componentPageInfo", {})
@@ -761,6 +767,8 @@ class LCSCAPIClient:
 
             return results
 
+        except LCSCAPIError:
+            raise           # already says what went wrong
         except Exception as e:
             logger.error(f"JLCPCB search error: {e}", exc_info=True)
             raise LCSCAPIError(f"JLCPCB search failed: {e}")

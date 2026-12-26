@@ -7,6 +7,7 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).parent.parent / "plugins"))
 
@@ -223,6 +224,61 @@ def test_kiprjmod_uris_reflect_config():
     print("test_kiprjmod_uris_reflect_config: PASS")
 
 
+def test_an_unreadable_file_is_kept_when_saving():
+    """One typo in a hand-edited file made it load as empty, and the next
+    Save then replaced everything in it."""
+    broken = '{"library_path": "libs/mine", "symbol_lib_nickname": "mine",}'
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        for name in ("config.json", PROJECT_CONFIG_FILENAME):
+            path = tmp / name
+            path.write_text(broken)
+            cfg = Config(config_path=tmp / "config.json")
+            cfg.load_project_overrides(tmp)
+            if name == "config.json":
+                cfg.save_global_settings({"model_3d_path": "m"})
+            else:
+                cfg.save_project_settings({"model_3d_path": "p"}, tmp)
+            assert json.loads(path.read_text()) in ({"model_3d_path": "m"}, {"model_3d_path": "p"})
+            assert (tmp / (name + ".bak")).read_text() == broken, name
+            before = (tmp / (name + ".bak")).read_bytes()
+            cfg.save_global_settings({"model_3d_path": "m"})      # readable now: no new backup
+            assert (tmp / (name + ".bak")).read_bytes() == before
+        # Notepad's UTF-8 byte order mark isn't a typo, and a list isn't settings.
+        path = tmp / "config.json"
+        path.write_bytes(b'\xef\xbb\xbf{"library_path": "libs/bom"}')
+        assert Config(config_path=path).get("library_path") == "libs/bom"
+        path.write_text('["library_path"]')
+        assert Config(config_path=path).get("library_path") == "libs/lcsc"
+    print("test_an_unreadable_file_is_kept_when_saving: PASS")
+
+
+def test_a_failed_save_is_reported_and_changes_nothing():
+    """The Settings dialog closed as if saved when config.json couldn't be
+    written; the values applied until KiCad closed, then were gone."""
+    with tempfile.TemporaryDirectory() as tmp:
+        tmp = Path(tmp)
+        cfg = _make_config({"library_path": "libs/old"}, tmp, None)
+        denied = PermissionError(13, "Permission denied")
+        with patch("lcsc_manager.utils.config.atomic_write_text", side_effect=denied):
+            for save in (lambda: cfg.save_global_settings({"library_path": "libs/new"}),
+                         lambda: cfg.save_scope("global", {"library_path": "libs/new"}),
+                         lambda: cfg.clear_scope("global")):
+                try:
+                    save()
+                except PermissionError:
+                    pass
+                else:
+                    raise AssertionError("a failed save must raise")
+        assert cfg.get("library_path") == "libs/old"
+        # A home folder that can't be written to still gives the defaults.
+        (tmp / "home").mkdir()
+        (tmp / "home" / ".kicad").write_text("a file where the folder should be")
+        with patch.object(Path, "home", return_value=tmp / "home"):
+            assert Config().get("library_path") == "libs/lcsc"
+    print("test_a_failed_save_is_reported_and_changes_nothing: PASS")
+
+
 if __name__ == "__main__":
     test_default_only()
     test_global_overrides_default()
@@ -237,4 +293,6 @@ if __name__ == "__main__":
     test_resolve_for_scope_view_project_inherits_global()
     test_active_scope_summary()
     test_kiprjmod_uris_reflect_config()
+    test_an_unreadable_file_is_kept_when_saving()
+    test_a_failed_save_is_reported_and_changes_nothing()
     print("\nAll config layering tests passed.")
