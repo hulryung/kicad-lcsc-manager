@@ -28,8 +28,12 @@ from lcsc_manager.utils.kicad_host import NullHost
 from lcsc_manager.converters.footprint_converter import FootprintConverter
 from lcsc_manager.converters.symbol_converter import SymbolConverter
 from lcsc_manager.library import symbol_lib
+from lcsc_manager.library.lib_table import ensure_lib_entry
 from lcsc_manager.library.library_manager import LibraryManager
 from lcsc_manager.library.symbol_lib import SymbolLibraryError
+from lcsc_manager.library.validation import numbers
+sys.path.insert(0, str(Path(__file__).parent))
+from test_footprint_converter_3d_uri import _minimal_easyeda_data   # noqa: E402
 
 KICAD_CLI = Path("/Applications/KiCad/KiCad.app/Contents/MacOS/kicad-cli")
 PLUGIN_DIR = REPO / "plugins" / "lcsc_manager"
@@ -112,6 +116,58 @@ def test_a_quoted_description_no_longer_breaks_the_library():
     assert loads is not False, "kicad-cli must be able to load the library"
     print("test_a_quoted_description_no_longer_breaks_the_library: PASS"
           + ("" if loads else " (kicad-cli check skipped)"))
+
+
+def test_easyeda_text_no_longer_breaks_the_footprint():
+    """Upstream's footprint templates write pad numbers, drawing texts and
+    the package name without quotes, and the description and manufacturer
+    unescaped. KiCad then couldn't load the footprint, and kicad-cli refused
+    the whole library."""
+    def convert(package="0603", description="", manufacturer="", pad="1", text="A"):
+        data = _minimal_easyeda_data()
+        data["description"] = description
+        drawing = data["packageDetail"]["dataStr"]
+        drawing["head"]["c_para"].update(package=package, Manufacturer=manufacturer)
+        drawing["shape"] = [f"PAD~RECT~10~10~5~5~1~~{pad}~0~~0~g1~0~~Y~0~0~0.1~10,10",
+                            f"TEXT~L~10~10~0.6~0~0~3~~4.5~{text}~M 1 2~~g2~0"]
+        return FootprintConverter().convert(data, _info("C9", package=package))
+
+    cases = {
+        "plain": convert(),
+        "package": convert(package="SOT-23(TO-236)"),
+        "description": convert(description='3.5" TFT \\'),
+        "manufacturer": convert(manufacturer='ACME "Co"'),
+        "pad with a space": convert(pad="A 1"),
+        "pad without a number": convert(pad=""),
+        "pad with a parenthesis": convert(pad="1)"),
+        "text with a space": convert(text="PIN 1"),
+        "text in parentheses": convert(text="(+)"),
+        "empty text": convert(text=""),
+    }
+    # The name of the footprint is what the symbol's Footprint field uses.
+    assert '(module "kicad_lcsc_manager:C9_SOT-23(TO-236)" ' in cases["package"]
+    assert '(fp_text value "C9_SOT-23(TO-236)" ' in cases["package"]
+    assert '(descr "3.5\\" TFT \\\\")' in cases["description"]
+    assert '(pad "A 1" smd' in cases["pad with a space"]
+    assert '(pad "" smd' in cases["pad without a number"]
+    assert '(pad "3" smd' in convert(pad="VCC(3)")
+    assert '(fp_text user "PIN 1" ' in cases["text with a space"]
+    for name, content in cases.items():
+        numbers(content, "pad")                 # raises on unbalanced parentheses
+
+    if KICAD_CLI.exists():
+        # All in one library: a single bad file fails the export.
+        out = Path(tempfile.mkdtemp())
+        lib = out / "lib.pretty"
+        lib.mkdir()
+        for i, content in enumerate(cases.values()):
+            (lib / f"F{i}.kicad_mod").write_text(content, encoding="utf-8")
+        run = subprocess.run([str(KICAD_CLI), "fp", "export", "svg", "-o", str(out), str(lib)],
+                             capture_output=True, text=True,
+                             env=dict(os.environ, KICAD_CONFIG_HOME=str(out / "cfg")))
+        assert len(list(out.glob("*.svg"))) == len(cases), run.stdout + run.stderr
+    print("test_easyeda_text_no_longer_breaks_the_footprint: PASS"
+          + ("" if KICAD_CLI.exists() else " (kicad-cli check skipped)"))
 
 
 # ─── the library file ─────────────────────────────────────────────────
@@ -290,6 +346,28 @@ def test_atomic_write_leaves_the_old_file_on_failure():
     atomic_write_text(path, "new")
     assert path.read_text() == "new"
     print("test_atomic_write_leaves_the_old_file_on_failure: PASS")
+
+
+def test_atomic_write_keeps_links_and_permissions():
+    """KiCad's global tables are often links into a dotfiles folder. The
+    write used to put a plain file in place of the link, so the real table
+    never got the new library."""
+    root = Path(tempfile.mkdtemp())
+    (root / "dotfiles").mkdir()
+    real, link = root / "dotfiles" / "sym-lib-table", root / "sym-lib-table"
+    real.write_text("(sym_lib_table\n\t(version 7)\n)\n")
+    real.chmod(0o600)
+    try:
+        link.symlink_to(real)
+    except OSError:
+        print("test_atomic_write_keeps_links_and_permissions: SKIP (no symbolic links here)")
+        return
+    assert ensure_lib_entry(link, "sym", "lcsc_shared", "/libs/s.kicad_sym", "d") == "added"
+    assert link.is_symlink() and "lcsc_shared" in real.read_text()
+    if os.name != "nt":
+        assert real.stat().st_mode & 0o777 == 0o600, "permissions changed"
+    assert not list(root.rglob("*.tmp"))
+    print("test_atomic_write_keeps_links_and_permissions: PASS")
 
 
 # ─── the project's library tables ─────────────────────────────────────

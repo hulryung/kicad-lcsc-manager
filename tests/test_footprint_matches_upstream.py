@@ -66,6 +66,7 @@ def _normalize_for_diff(text: str) -> str:
       - The `(model …)` reference: upstream names the 3D model after the
         EasyEDA model title; we rename it to "<lcsc_id>.wrl" to match the
         file Model3DConverter writes to disk (issue #5).
+      - Pad numbers and drawing texts: we quote them, upstream doesn't.
     """
     text = re.sub(
         r"\(module\s+\S+\s+\(layer\s+F\.Cu\)\s+\(tedit\s+\S+\)",
@@ -82,6 +83,7 @@ def _normalize_for_diff(text: str) -> str:
         '(model <NORMALIZED>',
         text,
     )
+    text = re.sub(r'\((pad|fp_text user) "([^"\s]+)" ', r"(\1 \2 ", text)
     # Pad numbers: we normalize "VCC(3)" → "3"; tolerate either form when
     # the underlying number is the same.
     text = re.sub(
@@ -126,7 +128,7 @@ def test_component(client: LCSCAPIClient, lcsc_id: str, expected_pads: int,
         )
 
     # Spot-check the package_lib rewrite landed
-    assert "(module kicad_lcsc_manager:" in ours, (
+    assert '(module "kicad_lcsc_manager:' in ours, (
         f"{lcsc_id}: missing kicad_lcsc_manager: package_lib token"
     )
     print(f"{lcsc_id} matches upstream with {our_pads} pads: PASS")

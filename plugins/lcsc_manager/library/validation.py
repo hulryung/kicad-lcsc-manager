@@ -87,7 +87,12 @@ def preview_changes(manager, info, use_symbol, use_footprint):
         if manager.footprint_lib_path:
             path = manager.footprint_lib_path / (converter._get_footprint_name(info) + ".kicad_mod")
             if path.is_file():
-                notes.extend(number_changes(path.read_text(encoding="utf-8"), footprint, "pad"))
+                old = path.read_text(encoding="utf-8")
+                try:
+                    notes.extend(number_changes(old, footprint, "pad"))
+                except ValueError as exc:
+                    # Importing again is how a damaged file gets repaired.
+                    notes.append(f"The existing footprint can't be read ({exc}).")
     if use_symbol and use_footprint:
         notes.extend(check_connections(symbol, footprint)[1])
     return notes

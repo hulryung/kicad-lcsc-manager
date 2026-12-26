@@ -139,6 +139,35 @@ def test_other_network_errors_keep_generic_wording():
     print("test_other_network_errors_keep_generic_wording: PASS")
 
 
+def test_a_jlcpcb_error_code_is_not_an_empty_result():
+    """JLCPCB reports its own failures inside an HTTP 200. They were shown as
+    "No components found" / "Component not found"."""
+    client = LCSCAPIClient()
+    lookups = (lambda: client.search_jlcpcb("RP2040"),
+               lambda: client.get_jlcpcb_info("C2040", swallow_errors=False))
+    with patch.object(LCSCAPIClient, "_make_request",
+                      return_value={"code": 500, "data": None, "message": "System busy"}):
+        for lookup in lookups:
+            try:
+                result = lookup()
+            except LCSCAPIError as e:
+                assert "500" in str(e) and "System busy" in str(e), e
+            else:
+                raise AssertionError(f"expected LCSCAPIError, got {result!r}")
+        assert client.get_jlcpcb_info("C2040") is None      # optional stock info: still quiet
+    # What JLCPCB really answers when nothing matches.
+    nothing = {"code": 200, "data": {"componentPageInfo": {"total": 0, "list": None}}}
+    with patch.object(LCSCAPIClient, "_make_request", return_value=nothing):
+        assert [lookup() for lookup in lookups] == [[], None]
+    # Throttling keeps its type through a search as well.
+    with patch.object(LCSCAPIClient, "_make_request", side_effect=LCSCRateLimitError("busy")):
+        try:
+            client.search_jlcpcb("RP2040")
+        except LCSCRateLimitError:
+            pass
+    print("test_a_jlcpcb_error_code_is_not_an_empty_result: PASS")
+
+
 if __name__ == "__main__":
     test_rate_limit_is_a_subclass_of_api_error()
     test_persistent_403_raises_rate_limit_error()
@@ -146,4 +175,5 @@ if __name__ == "__main__":
     test_genuine_missing_part_returns_none()
     test_permission_denied_names_firewall()
     test_other_network_errors_keep_generic_wording()
+    test_a_jlcpcb_error_code_is_not_an_empty_result()
     print("\nAll API error-classification tests passed.")

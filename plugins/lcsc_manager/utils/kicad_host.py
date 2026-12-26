@@ -167,9 +167,10 @@ class SwigHost(KiCadHost):
 class IpcHost(KiCadHost):
     """An IPC API plugin process; KiCad is reached over its API socket.
 
-    The IPC API has no command to list, add or reload library-table rows (as
-    of KiCad 10.0 and master), so footprint_library_loaded() can't be
-    answered and libraries are only ever written to disk.
+    KiCad 10's IPC API has no command to list, add or reload library-table
+    rows. KiCad 11's does (library_commands.proto), but the plugin doesn't use
+    it yet, so footprint_library_loaded() can't be answered and libraries are
+    only ever written to disk.
     """
 
     name = "ipc"

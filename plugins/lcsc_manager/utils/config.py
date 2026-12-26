@@ -21,8 +21,10 @@ Library location:
 """
 import json
 import os
+import shutil
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any, Dict, List, Optional, cast
+from .files import atomic_write_text
 from .logger import get_logger
 
 logger = get_logger()
@@ -122,6 +124,29 @@ def shared_uri_root(raw: str) -> str:
     return root.replace("\\", "/").rstrip("/")
 
 
+def _read_settings(path: Path) -> Dict[str, Any]:
+    """The settings in a JSON file. Raises OSError or ValueError."""
+    data = json.loads(path.read_text(encoding="utf-8-sig"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path} doesn't hold a JSON object")
+    return data
+
+
+def _write_settings(path: Path, values: Dict[str, Any]) -> None:
+    """Write a settings file atomically. A file that can't be parsed (a typo
+    in a hand edit) was ignored when loading, so it is kept as <name>.bak
+    instead of losing what was in it."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if path.exists():
+        try:
+            _read_settings(path)
+        except ValueError as e:
+            backup = path.with_name(path.name + ".bak")
+            shutil.copy2(path, backup)
+            logger.warning(f"{path} is unreadable ({e}); kept as {backup}")
+    atomic_write_text(path, json.dumps(values, indent=2))
+
+
 class Config:
     """Plugin configuration manager."""
 
@@ -146,7 +171,6 @@ class Config:
     def __init__(self, config_path: Optional[Path] = None):
         if config_path is None:
             config_dir = Path.home() / ".kicad" / "lcsc_manager"
-            config_dir.mkdir(parents=True, exist_ok=True)
             config_path = config_dir / "config.json"
 
         self.config_path = config_path
@@ -167,8 +191,7 @@ class Config:
         """
         try:
             if self.config_path.exists():
-                with open(self.config_path, 'r') as f:
-                    self._global = json.load(f)
+                self._global = _read_settings(self.config_path)
                 logger.info(f"Configuration loaded from {self.config_path}")
             else:
                 self._global = {}
@@ -179,14 +202,19 @@ class Config:
             self._global = {}
 
     def save(self) -> None:
-        """Save global configuration to file."""
+        """Save global configuration to file. Raises OSError if it can't be
+        written, so the Settings dialog doesn't report it as saved."""
+        self._save_global(self._global)
+
+    def _save_global(self, values: Dict[str, Any]) -> None:
+        """Write the global settings, and use them only once that worked."""
         try:
-            self.config_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(self.config_path, 'w') as f:
-                json.dump(self._global, f, indent=2)
-            logger.info(f"Configuration saved to {self.config_path}")
-        except Exception as e:
+            _write_settings(self.config_path, values)
+        except OSError as e:
             logger.error(f"Failed to save configuration: {e}")
+            raise
+        self._global = values
+        logger.info(f"Configuration saved to {self.config_path}")
 
     def load_project_overrides(self, project_path: Optional[Path]) -> None:
         """
@@ -210,8 +238,7 @@ class Config:
             return
 
         try:
-            with open(override_file, 'r') as f:
-                self._project = json.load(f)
+            self._project = _read_settings(override_file)
             logger.info(f"Project overrides loaded from {override_file}")
         except Exception as e:
             logger.error(f"Failed to load project overrides: {e}")
@@ -229,8 +256,7 @@ class Config:
             project_path: required when scope == "project"
         """
         if scope == "global":
-            self._global.update(values)
-            self.save()
+            self._save_global({**self._global, **values})
         elif scope == "project":
             if project_path is None:
                 project_path = self._project_path
@@ -238,14 +264,13 @@ class Config:
                 raise ValueError("project_path required to save project scope")
             proj_dir = project_path.parent if project_path.is_file() else project_path
             override_file = proj_dir / PROJECT_CONFIG_FILENAME
-            self._project = dict(values)
             try:
-                with open(override_file, 'w') as f:
-                    json.dump(self._project, f, indent=2)
-                logger.info(f"Project overrides saved to {override_file}")
-            except Exception as e:
+                _write_settings(override_file, dict(values))
+            except OSError as e:
                 logger.error(f"Failed to save project overrides: {e}")
                 raise
+            self._project = dict(values)
+            logger.info(f"Project overrides saved to {override_file}")
         else:
             raise ValueError(f"Unknown scope: {scope}")
 
@@ -255,8 +280,7 @@ class Config:
         Global). The project file is removed; the global file is rewritten
         as empty JSON."""
         if scope == "global":
-            self._global = {}
-            self.save()
+            self._save_global({})
         elif scope == "project":
             if project_path is None:
                 project_path = self._project_path
@@ -264,13 +288,14 @@ class Config:
                 raise ValueError("project_path required to clear project scope")
             proj_dir = project_path.parent if project_path.is_file() else project_path
             override_file = proj_dir / PROJECT_CONFIG_FILENAME
-            self._project = {}
             if override_file.exists():
                 try:
                     override_file.unlink()
                     logger.info(f"Project overrides removed: {override_file}")
-                except Exception as e:
+                except OSError as e:
                     logger.error(f"Failed to remove project overrides: {e}")
+                    raise
+            self._project = {}
         else:
             raise ValueError(f"Unknown scope: {scope}")
 
@@ -279,12 +304,13 @@ class Config:
         differs from the built-in defaults. A value typed back to its default
         is removed, so it keeps tracking future default changes and the scope
         summary stays honest ("default" rather than "global")."""
+        updated = dict(self._global)
         for key, value in values.items():
             if str(value) == str(self.DEFAULT_CONFIG.get(key)):
-                self._global.pop(key, None)
+                updated.pop(key, None)
             else:
-                self._global[key] = value
-        self.save()
+                updated[key] = value
+        self._save_global(updated)
 
     def save_project_settings(self, values: Dict[str, Any],
                               project_path: Optional[Path] = None) -> Dict[str, Any]:
@@ -407,8 +433,7 @@ class Config:
 
     def set(self, key: str, value: Any) -> None:
         """Legacy: set a value in global scope and persist."""
-        self._global[key] = value
-        self.save()
+        self._save_global({**self._global, key: value})
 
     def get_scope_values(self, scope: str) -> Dict[str, Any]:
         """Return raw values stored in the given scope (no merging)."""

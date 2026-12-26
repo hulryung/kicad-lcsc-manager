@@ -4,17 +4,25 @@ File helpers shared by everything that writes into the user's libraries.
 Kept free of wx/pcbnew imports so it can be unit-tested outside KiCad.
 """
 import os
+import shutil
 from pathlib import Path
 
 
 def atomic_write_text(path: Path, text: str) -> None:
     """Write text to path so that a crash or a full disk can't leave a
     half-written file: the text goes to a temporary file next to it, which
-    then replaces path in one step."""
+    then replaces path in one step.
+
+    A symbolic link (KiCad settings kept in a dotfiles folder, say) stays
+    one: the file it points to is replaced. An existing file keeps its
+    permissions."""
+    path = Path(os.path.realpath(path))
     tmp = path.with_name(path.name + ".lcsc_manager.tmp")
     try:
         with open(tmp, "w", encoding="utf-8", newline="\n") as f:
             f.write(text)
+        if path.exists():
+            shutil.copymode(path, tmp)
         os.replace(tmp, path)
     except BaseException:
         try:

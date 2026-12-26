@@ -473,6 +473,71 @@ def test_search_dialog_under_kicad_python():
     print("test_search_dialog_under_kicad_python: PASS")
 
 
+PREVIEW_SCRIPT = """
+import sys, tempfile
+from pathlib import Path
+sys.path.insert(0, {plugins!r})
+import wx
+app = wx.App(False)
+app.SetAssertMode(wx.APP_ASSERT_LOG)
+import lcsc_manager.utils.config as cfgmod
+from lcsc_manager.utils.config import Config
+root = Path(tempfile.mkdtemp()); pcb = root / "b.kicad_pcb"; pcb.write_text("")
+cfgmod._config_instance = Config(config_path=root / "g.json")      # never the user's
+import lcsc_manager.dialog_search as ds
+
+dlg = ds.LCSCManagerSearchDialog(None, str(pcb))
+dlg._previews_enabled = True
+shown, searches, requests_made = [], [], []
+wx.CallAfter = lambda fn, *args, **kw: shown.append((args, kw)) if fn == dlg._display_previews else None
+
+class Api:
+    def search_component(self, lcsc_id):
+        searches.append(lcsc_id)
+        return dict(lcsc_id=lcsc_id, name="part")
+dlg.api_client = Api()
+
+class Answer:
+    def raise_for_status(self): pass
+    def json(self):
+        return dict(success=True, result=[dict(docType=2, svg="SYM"), dict(docType=4, svg="FP")])
+
+def get(url, **kw):
+    requests_made.append(url)
+    if len(requests_made) == 1:
+        raise ds.requests.exceptions.ReadTimeout("slow")
+    return Answer()
+ds.requests.get = get
+
+for label in ("timed out", "selected again", "cached"):
+    dlg._load_previews_async(dict(uuid="C1"), dlg.preview_thread_id)
+    args, kw = shown[-1]
+    print(label + ":", args[:2], kw.get("placeholder_msg", ""), len(requests_made), len(searches))
+"""
+
+
+def test_a_preview_that_timed_out_is_fetched_again():
+    """0.9.2 stopped remembering the failed request, but the empty preview it
+    led to was still cached, as "Not available in EasyEDA"."""
+    if not KICAD_PYTHON.exists():
+        print("test_a_preview_that_timed_out_is_fetched_again: SKIP (no KiCad python)")
+        return
+    home = tempfile.mkdtemp()
+    env = {k: v for k, v in os.environ.items() if k not in ("PYTHONPATH", "PYTHONHOME")}
+    env.update(HOME=home, KICAD_CONFIG_HOME=home, KICAD_API_TOKEN="t", PYTHONIOENCODING="utf-8")
+    run = subprocess.run([str(KICAD_PYTHON), "-c",
+                          PREVIEW_SCRIPT.format(plugins=str(REPO / "plugins")),
+                          *no_window_restore()],
+                         capture_output=True, encoding="utf-8", errors="replace",
+                         env=env, timeout=120)
+    assert run.returncode == 0, run.stderr[-1500:]
+    for line in ("timed out: (None, None) Couldn't load the preview.",
+                 "selected again: ('SYM', 'FP')  2 1",      # the part's data isn't refetched
+                 "cached: ('SYM', 'FP')  2 1"):
+        assert line in run.stdout, f"--- got:\n{run.stdout}\nmissing: {line!r}"
+    print("test_a_preview_that_timed_out_is_fetched_again: PASS")
+
+
 if __name__ == "__main__":
     for name, fn in list(globals().items()):
         if name.startswith("test_") and callable(fn):
