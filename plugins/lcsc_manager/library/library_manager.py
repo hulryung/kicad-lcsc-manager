@@ -18,7 +18,7 @@ from ..converters.symbol_converter import SymbolConverter
 from ..converters.footprint_converter import FootprintConverter
 from ..converters.model_3d_converter import Model3DConverter, valid_step
 from .lib_table import (ensure_lib_entry, read_lib_uri, library_rows, LibTableError, ADDED,
-                        UPDATED, CONFLICT)
+                        PRESENT, UPDATED, CONFLICT, OWNER_TAG)
 from . import symbol_lib
 from ..utils.kicad_host import KiCadHost, get_host
 
@@ -139,7 +139,8 @@ class LibraryManager:
         if source_id and source_id != part:
             raise ValueError(f"Expected {part}, received EasyEDA data for {source_id}")
         result = dict(symbol=None, footprint=None, model_3d=None, success=False,
-                      errors=[], warnings=[], notifications=[], restart_required=False)
+                      errors=[], warnings=[], notifications=[], restart_required=False,
+                      symbol_ready=False)
         phase = "3D model"
         try:
             with tempfile.TemporaryDirectory() as folder:
@@ -243,6 +244,7 @@ class LibraryManager:
                     if import_symbol or import_footprint or not import_3d:
                         result["notifications"].extend(self._update_library_tables())
                         result["restart_required"] = self._restart_pending
+                        result["symbol_ready"] = self._reload_in_kicad(symbol, footprint)
         except Exception as exc:
             self.logger.error(f"{phase} import failed: {exc}", exc_info=True)
             if result["success"]:
@@ -383,7 +385,8 @@ class LibraryManager:
         every project can use it (issue #20).
 
         KiCad reads the global tables at startup, so a newly registered
-        library shows up after a restart. Registration runs on every import
+        library shows up after a restart, unless KiCad could add it to the
+        running session itself (KiCad 11). Registration runs on every import
         and is idempotent: if KiCad later rewrites its global table from
         memory without our row, the next import puts it back.
         """
@@ -407,8 +410,8 @@ class LibraryManager:
              "shared footprints", "Footprint"),
         ):
             try:
-                outcome = ensure_lib_entry(config_dir / table, kind, nickname,
-                                           uri, descr)
+                outcome = self._ensure_row(config_dir / table, kind, nickname,
+                                           uri, descr, shared=True)
             except (LibTableError, OSError) as e:
                 self.logger.error(f"Could not update global {table}: {e}")
                 notifications.append(
@@ -418,7 +421,9 @@ class LibraryManager:
                 continue
             self.logger.info(f"Global {table}: {nickname} {outcome}")
             if outcome in (ADDED, UPDATED):
-                changed = True
+                if not self.host.library_registered(
+                        kind, nickname, uri, self.project_path.parent, shared=True):
+                    changed = True
             elif outcome == CONFLICT:
                 notifications.append(
                     f"KiCad's global {editor.lower()} library table already has "
@@ -435,11 +440,11 @@ class LibraryManager:
 
     def _update_symbol_lib_table(self) -> Optional[str]:
         """
-        Update sym-lib-table file.
+        Register the project's symbol library.
 
-        The symbol library table of a running session can't be updated from
-        here, so the row is written to disk; the dialogs tell the user to
-        reopen the schematic editor.
+        Except on KiCad 11, the symbol library table of a running session
+        can't be updated from here, so the row is written to disk; the dialogs
+        tell the user to reopen the schematic editor.
 
         Returns:
             Notification message if user action is needed, None otherwise
@@ -449,6 +454,44 @@ class LibraryManager:
             self.config.get_kiprjmod_uris()["symbol_lib"],
             "imported components", "Symbol")
         return notice
+
+    def _ensure_row(self, table_path: Path, kind: str, nickname: str, uri: str,
+                    descr: str, shared: bool) -> str:
+        """ensure_lib_entry(), but a missing row is first offered to the
+        running KiCad (11 and later), which puts it in its session as well as
+        in the file. If KiCad can't, the row is written to the file here."""
+        missing = ensure_lib_entry(table_path, kind, nickname, uri, descr,
+                                   dry_run=True) == ADDED
+        if missing:
+            self.host.add_library(kind, nickname, uri, f"{OWNER_TAG} {descr}",
+                                  self.project_path.parent, shared=shared)
+        # Go by the file rather than KiCad's answer: a request that timed out
+        # here may still have been carried out.
+        outcome = ensure_lib_entry(table_path, kind, nickname, uri, descr,
+                                   backup=shared)
+        return ADDED if missing and outcome == PRESENT else outcome
+
+    def _reload_in_kicad(self, symbol: Optional[str], footprint: Optional[str]) -> bool:
+        """Have the running KiCad (11 and later) reread the libraries just
+        written to.
+
+        Returns:
+            Whether KiCad already offers the imported symbol, so the
+            schematic editor doesn't have to be reopened for it.
+        """
+        shared = self.config.is_shared_library()
+        project_dir = self.project_path.parent
+        if footprint:
+            self.host.reload_library("fp", self._get_footprint_lib_nickname(),
+                                     project_dir, shared=shared)
+        if not symbol:
+            return False
+        names = self.host.reload_library(
+            "sym", self.config.get_library_nicknames()["symbol"], project_dir,
+            shared=shared)
+        ready = names is not None and symbol in names
+        self.logger.info(f"Symbol {symbol}: available in the running KiCad={ready}")
+        return ready
 
     def _ensure_project_table(self, kind: str, table_name: str, nickname: str,
                               uri: str, descr: str,
@@ -466,8 +509,8 @@ class LibraryManager:
         manual = (f"Add it under Preferences → Manage {editor} Libraries "
                   f"(Project Specific Libraries tab): {nickname} → {uri}.")
         try:
-            outcome = ensure_lib_entry(table_path, kind, nickname, uri, descr,
-                                       backup=False)
+            outcome = self._ensure_row(table_path, kind, nickname, uri, descr,
+                                       shared=False)
         except (LibTableError, OSError) as e:
             self.logger.error(f"Failed to update {table_name}: {e}")
             return (f"Couldn't update the project's {table_name} ({e}). "
@@ -524,7 +567,8 @@ class LibraryManager:
             except Exception as e:
                 self.logger.warning(f"In-memory registration failed, falling back to file: {e}")
 
-        # File-based: the only route on KiCad 10 and over IPC.
+        # Through KiCad 11's library commands where it has them, otherwise
+        # file-based: the only route on KiCad 10.
         notice, added = self._update_footprint_lib_table_file(lib_name, lib_uri)
         # Only worth saying when there are footprints to place: KiCad 10
         # leaves a library whose folder doesn't exist out of its list even
@@ -545,11 +589,16 @@ class LibraryManager:
         """Whether the running KiCad session still has to load a footprint
         library registered on disk.
 
-        pcbnew can say what it has loaded. Over IPC that can't be asked, so a
-        row added just now counts as not loaded: it wasn't in the table when
-        the project opened. With no KiCad session there's nothing to reload.
+        pcbnew can say what it has loaded, and so can KiCad 11 over IPC. Where
+        that can't be asked, a row added just now counts as not loaded: it
+        wasn't in the table when the project opened. With no KiCad session
+        there's nothing to reload.
         """
         loaded = self.host.footprint_library_loaded(nickname)
+        if loaded is None:
+            project_dir = self.project_path.parent
+            uri = read_lib_uri(project_dir / "fp-lib-table", nickname)
+            loaded = self.host.library_registered("fp", nickname, uri, project_dir)
         if loaded is None:
             needed = self.host.session_running and just_added
         else:

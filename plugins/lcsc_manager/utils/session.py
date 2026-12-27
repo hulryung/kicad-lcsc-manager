@@ -12,12 +12,19 @@ from typing import Iterable, List
 # Shown once per session, after the first import that actually wrote a symbol.
 # KiCad caches symbol libraries at editor start, so a newly imported symbol
 # only shows up after a reopen — but repeating that on every import of a
-# multi-part session is noise.
+# multi-part session is noise. KiCad 11 can reload the library on request; an
+# import that managed that doesn't need the hint.
 REOPEN_HINT = ("Reopen the schematic editor for imported symbols to appear "
                "in the library.")
 
 # How many part numbers the status line lists before eliding the oldest ones.
 MAX_LISTED = 6
+
+
+def needs_reopen(result: dict) -> bool:
+    """Whether an import_component() result has a symbol that the running
+    KiCad doesn't offer yet."""
+    return bool(result.get("symbol")) and not result.get("symbol_ready")
 
 
 class ImportSession:
@@ -33,11 +40,12 @@ class ImportSession:
 
         Args:
             lcsc_id: Part number to show in the status line (may be empty).
-            imported_symbol: True if this import wrote a symbol.
+            imported_symbol: True if this import wrote a symbol that KiCad
+                doesn't offer yet (see needs_reopen).
 
         Returns:
             True when the caller should append REOPEN_HINT to its result
-            message — i.e. this is the session's first symbol import.
+            message — i.e. this is the session's first such symbol.
         """
         # Re-importing a part (say, with different options) shouldn't inflate
         # the tally or list it twice.

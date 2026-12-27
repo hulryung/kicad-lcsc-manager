@@ -358,7 +358,7 @@ class BomImportDialog(wx.Dialog):
         if summary.notifications:
             lines.append("")
 
-        if (any(part.symbol for part in ok)
+        if (any(part.symbol_needs_reopen for part in ok)
                 and not summary.restart_required):
             lines.append(REOPEN_HINT)
 

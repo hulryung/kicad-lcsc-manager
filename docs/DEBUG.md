@@ -118,6 +118,11 @@ it hasn't:
   the footprint library.
 - **Shared library folder:** restart KiCad after the first import.
 
+On KiCad 11 the plugin first asks KiCad to add and reload the libraries
+itself, and these steps only apply when that fails. The log then has a line
+such as `KiCad's AddLibraryTableEntry isn't available: ...` with the reason;
+11.0.0-rc1 and earlier don't have that command.
+
 The libraries are registered under these names:
 - Inside a project: `lcsc_imported` (symbols) and `lcsc_footprints`
   (footprints) in the project's `sym-lib-table` and `fp-lib-table`.

@@ -22,7 +22,7 @@ import os
 import re
 import sys
 from pathlib import Path
-from typing import Dict, Mapping, Optional
+from typing import Dict, Mapping, Optional, Set
 
 from .logger import get_logger
 from .runtime import in_ipc_plugin_process
@@ -88,6 +88,29 @@ class KiCadHost:
     def footprint_library_loaded(self, nickname: str) -> Optional[bool]:
         """Whether the running session has loaded a footprint library, or
         None when that can't be told."""
+        return None
+
+    # The live library tables, through KiCad 11's library commands. `kind` is
+    # "sym" or "fp"; the table is KiCad's global one when `shared`, otherwise
+    # that of the project in `project_dir`. Hosts without the commands keep
+    # these defaults, and libraries are registered on disk as before.
+
+    def add_library(self, kind: str, nickname: str, uri: str, descr: str,
+                    project_dir: Path, shared: bool = False) -> bool:
+        """Have KiCad add a row to a library table: in the running session
+        and in the table's file. False if it didn't, for whatever reason."""
+        return False
+
+    def library_registered(self, kind: str, nickname: str, uri: str,
+                           project_dir: Path, shared: bool = False) -> Optional[bool]:
+        """Whether the running session's table maps nickname to uri, or None
+        when that can't be told."""
+        return None
+
+    def reload_library(self, kind: str, nickname: str, project_dir: Path,
+                       shared: bool = False) -> Optional[Set[str]]:
+        """Have KiCad reread a library from disk. Returns the names of the
+        items it now offers, or None when that can't be done."""
         return None
 
     def can_register_footprint_library_in_memory(self) -> bool:
@@ -168,9 +191,10 @@ class IpcHost(KiCadHost):
     """An IPC API plugin process; KiCad is reached over its API socket.
 
     KiCad 10's IPC API has no command to list, add or reload library-table
-    rows. KiCad 11's does (library_commands.proto), but the plugin doesn't use
-    it yet, so footprint_library_loaded() can't be answered and libraries are
-    only ever written to disk.
+    rows; KiCad 11's does (library_commands.proto). Not every KiCad 11 has all
+    of them: 11.0.0-rc1 lists and reloads libraries, but can't add a row. So
+    each command is simply tried, and one that isn't there or fails leaves the
+    library to be registered on disk, with the notice to reopen the project.
     """
 
     name = "ipc"
@@ -224,6 +248,114 @@ class IpcHost(KiCadHost):
             except Exception as e:
                 logger.warning(f"Could not get the KiCad version over IPC: {e}")
         return self._version
+
+    def _send_library_command(self, name: str, reply: str, project_dir: Path,
+                              shared: bool, fill):
+        """Send one of KiCad 11's library commands. `fill(command, types)`
+        sets its fields. Returns the reply, or None if it couldn't be done.
+
+        Project-scope commands act on whichever project KiCad has open now.
+        This process outlives a switch to another project, so they're only
+        sent while ours is still the open one.
+        """
+        try:
+            # kicad-python 0.9 has the messages but no methods for them yet,
+            # hence its client's send(). requirements.txt caps the version.
+            from kipy.proto.common.commands import library_commands_pb2 as commands
+            from kipy.proto.common.types import library_types_pb2 as types
+
+            if not shared:
+                current = self.project_file()
+                if current is None or current.parent != Path(project_dir):
+                    logger.info(f"{name} skipped: {project_dir} isn't the open project")
+                    return None
+            command = getattr(commands, name)()
+            fill(command, types)
+            response = self._client()._client.send(
+                command, getattr(commands, reply, None) or getattr(types, reply))
+        except Exception as e:
+            # Unhandled (KiCad 10, 11.0.0-rc1), busy, timed out, connection
+            # lost: the caller falls back whatever the reason.
+            logger.info(f"KiCad's {name} isn't available: {e}")
+            return None
+        if reply == "LibraryCommandStatus" and response.code != types.LibraryCommandStatus.LCS_OK:
+            logger.warning(f"KiCad's {name} failed (code {response.code}): "
+                           f"{response.error_message}")
+            return None
+        return response
+
+    @staticmethod
+    def _library_type(types, kind: str):
+        return {"sym": types.LT_SYMBOL, "fp": types.LT_FOOTPRINT}[kind]
+
+    @staticmethod
+    def _table_scope(types, shared: bool):
+        return types.LTS_GLOBAL if shared else types.LTS_PROJECT
+
+    def _library_rows(self, kind: str, project_dir: Path, shared: bool):
+        """The enabled rows of the session's table (LibraryTableEntry), or
+        None. GetLibraryTable would do too, but 11.0.0-rc1 lacks it."""
+        def fill(command, types):
+            command.types.append(self._library_type(types, kind))
+            command.scope = self._table_scope(types, shared)
+
+        response = self._send_library_command(
+            "GetLibraryStatuses", "LibraryStatusResponse", project_dir, shared, fill)
+        return None if response is None else [lib.entry for lib in response.libraries]
+
+    def _library_items(self, kind: str, nicknames, project_dir: Path, shared: bool):
+        """Load these libraries and list what's in them, or None."""
+        def fill(command, types):
+            command.type = self._library_type(types, kind)
+            command.nickname.extend(nicknames)
+
+        response = self._send_library_command(
+            "GetLibraryItems", "LibraryItemsResponse", project_dir, shared, fill)
+        return None if response is None else response.items
+
+    def add_library(self, kind: str, nickname: str, uri: str, descr: str,
+                    project_dir: Path, shared: bool = False) -> bool:
+        def fill(command, types):
+            command.scope = self._table_scope(types, shared)
+            command.entry.nickname = nickname
+            command.entry.uri = uri
+            command.entry.type = self._library_type(types, kind)
+            command.entry.description = descr
+
+        if self._send_library_command("AddLibraryTableEntry", "LibraryCommandStatus",
+                                      project_dir, shared, fill) is None:
+            return False
+        if kind == "sym" and not shared:
+            # Adding a row makes KiCad unload the project's other symbol
+            # libraries too, and its symbol chooser only waits for unloaded
+            # ones. Listing their items loads them again.
+            rows = self._library_rows(kind, project_dir, shared)
+            if rows:
+                self._library_items(kind, [row.nickname for row in rows],
+                                    project_dir, shared)
+        return True
+
+    def library_registered(self, kind: str, nickname: str, uri: str,
+                           project_dir: Path, shared: bool = False) -> Optional[bool]:
+        rows = self._library_rows(kind, project_dir, shared)
+        if rows is None:
+            return None
+        return any(row.nickname == nickname and row.uri == uri for row in rows)
+
+    def reload_library(self, kind: str, nickname: str, project_dir: Path,
+                       shared: bool = False) -> Optional[Set[str]]:
+        def fill(command, types):
+            command.type = self._library_type(types, kind)
+            command.scope = self._table_scope(types, shared)
+            command.nickname.append(nickname)
+
+        if self._send_library_command("ReloadLibrary", "LibraryCommandStatus",
+                                      project_dir, shared, fill) is None:
+            return None
+        # The reload only covers a library that was loaded before. Listing
+        # its items loads it either way, and shows what KiCad really has.
+        items = self._library_items(kind, [nickname], project_dir, shared)
+        return None if items is None else {item.entry_name for item in items}
 
     def user_settings_dir(self) -> Optional[Path]:
         # KiCad 11 adds an IPC GetPaths command (PATH_USER_SETTINGS), but
