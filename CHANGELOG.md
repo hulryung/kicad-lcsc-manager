@@ -5,7 +5,9 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [0.12.1] - 2026-12-27
+
+Published as **0.12.1** (KiCad 9 and 10) and **1.12.1** (KiCad 11).
 
 ### Fixed
 - **Footprints KiCad couldn't load.** A package name with parentheses such as `SOT-23(TO-236)`, a double quote in the description or manufacturer (`3.5" TFT`), a pad without a number, or a drawing text with a space produced a `.kicad_mod` that KiCad rejects. These values are now quoted and escaped. Import an affected part again to replace its file.
