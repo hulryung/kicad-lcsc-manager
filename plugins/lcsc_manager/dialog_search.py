@@ -28,7 +28,7 @@ from .dialog_footprint_detail import FootprintDetailDialog
 from .utils.webview import new_webview
 from .utils.logger import get_logger
 from .utils.config import get_config
-from .utils.session import ImportSession, REOPEN_HINT
+from .utils.session import ImportSession, REOPEN_HINT, needs_reopen
 
 logger = get_logger()
 
@@ -1175,7 +1175,7 @@ class LCSCManagerSearchDialog(wx.Dialog):
                            self.library_manager, self.api_client) as dialog:
             code = dialog.ShowModal()
             for item in dialog.imported_parts:
-                self.session.record(item.lcsc_id, item.symbol)
+                self.session.record(item.lcsc_id, item.symbol_needs_reopen)
             self._refresh_session_label()
             if code != wx.ID_OK:
                 return
@@ -1242,7 +1242,7 @@ class LCSCManagerSearchDialog(wx.Dialog):
         # has already shown its own reopen hint, so record() consuming the
         # one-shot flag here is what we want.
         for part in imported:
-            self.session.record(part.lcsc_id, part.symbol)
+            self.session.record(part.lcsc_id, part.symbol_needs_reopen)
         self._refresh_session_label()
 
     def _save_step(self, event):
@@ -1477,7 +1477,7 @@ class LCSCManagerSearchDialog(wx.Dialog):
             # Notifications and the reopen hint are added on the GUI thread,
             # which knows what this session has already shown.
             wx.CallAfter(self._import_finish, success, "\n".join(lines),
-                         display_id, bool(result.get("symbol")),
+                         display_id, needs_reopen(result),
                          result.get("notifications") or [],
                          bool(result.get("restart_required")))
 

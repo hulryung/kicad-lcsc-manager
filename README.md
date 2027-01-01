@@ -119,6 +119,9 @@ when that's the case:
   them. KiCad 9 picks it up straight away.
 - **Shared library folder:** restart KiCad once after the first import.
 
+KiCad 11 versions that let plugins add libraries skip these steps: the parts
+are available right after the import. 11.0.0-rc1 can't do that yet.
+
 ### Getting missing library files
 
 1. Save the board and schematic, then open **Library…**. The list combines
@@ -317,8 +320,8 @@ build can also be started from the Schematic Editor.
 
 ### I imported a footprint, but KiCad can't find it
 
-On KiCad 10 and 11 a running session doesn't reload the project's footprint
-library table, so a library added during the session appears only after the
+On KiCad 10, and on KiCad 11 up to 11.0.0-rc1, a running session doesn't
+reload the project's footprint library table, so a library added during the session appears only after the
 project is reopened. The dialog says so when this applies. See
 [Searching and importing](#searching-and-importing).
 

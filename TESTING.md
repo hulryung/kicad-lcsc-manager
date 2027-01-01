@@ -86,6 +86,28 @@ and adds the LCSC Manager button after the scripting console button. With KiCad
 running, `ipc_main.py` can also be started by hand against it
 (`KICAD_API_SOCKET=ipc:///tmp/kicad/api.sock`, empty `KICAD_API_TOKEN`).
 
+`tests/test_ipc_library_commands.py` covers registering libraries through
+KiCad 11's library commands: supported, not supported (KiCad 10, 11.0.0-rc1)
+and failing. It uses a stand-in KiCad session, with kicad-python's real
+messages when run with a Python that has it.
+
+To check it in a real KiCad 11 newer than 11.0.0-rc1 (`AddLibraryTableEntry`
+was added on 2026-12-23), with the API server on and a saved project that has
+no `libs/lcsc` yet:
+
+1. Open the project's PCB and Schematic Editors from the project manager and
+   start LCSC Manager.
+2. Import a part with symbol and footprint. No notice about reopening the
+   project or the Schematic Editor should appear.
+3. Without reopening anything, place the symbol from `lcsc_imported` and the
+   footprint from `lcsc_footprints`.
+4. Import a second part and place it too, again without reopening. If the
+   project has other symbol libraries of its own, check they're still listed.
+5. Switch to a shared folder in **⚙ Settings…**, import a part, and place it
+   without restarting KiCad.
+
+If a notice does appear, the log says which command failed.
+
 ### Release packages
 
 `tests/test_build_packages.py` builds both release ZIPs (the SWIG build for

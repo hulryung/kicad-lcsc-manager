@@ -44,6 +44,12 @@ class PartImportResult:
     warnings: List[str] = field(default_factory=list)
     validation: str = ""
     saved: List[str] = field(default_factory=list)
+    # The running KiCad already offers the symbol (KiCad 11).
+    symbol_ready: bool = False
+
+    @property
+    def symbol_needs_reopen(self) -> bool:
+        return self.symbol and not self.symbol_ready
 
 
 @dataclass
@@ -204,6 +210,7 @@ class BomImporter:
                 model_3d=bool(result.get("model_3d")),
                 warnings=result.get("warnings", []),
                 validation=result.get("validation", ""),
+                symbol_ready=bool(result.get("symbol_ready")),
                 saved=[key for key in ("symbol", "footprint", "linked") if result.get(key)]
                       + [key.upper() for key in (result.get("model_3d") or {})],
             )

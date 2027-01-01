@@ -9,7 +9,7 @@ from typing import Optional, Dict, Any
 from .utils.ui import status_colour
 from .utils.logger import get_logger
 from .utils.config import get_config
-from .utils.session import ImportSession, REOPEN_HINT
+from .utils.session import ImportSession, REOPEN_HINT, needs_reopen
 from .api.lcsc_api import get_api_client, LCSCAPIError, LCSCRateLimitError
 from .library.library_manager import LibraryManager
 
@@ -693,7 +693,7 @@ class LCSCManagerDialog(wx.Dialog):
                     message_parts.extend(fresh)
 
                 # A restart notice already covers the schematic editor.
-                if (self.session.record(lcsc_id, bool(results.get("symbol")))
+                if (self.session.record(lcsc_id, needs_reopen(results))
                         and not results.get("restart_required")):
                     message_parts.append("\n" + REOPEN_HINT)
 

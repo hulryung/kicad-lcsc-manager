@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- **KiCad 11: imported parts without reopening the project.** The KiCad 11 build now asks KiCad to add the LCSC libraries to the running session and to reload them after each import, so the notices to reopen the project, the Schematic Editor or KiCad only appear when that didn't work. This needs a KiCad 11 newer than 11.0.0-rc1, which can reload libraries but not add them. The KiCad 9 and 10 build is unchanged.
+- The KiCad 11 build now uses `kicad-python>=0.9.3,<0.10`.
+
 ## [0.12.1] - 2026-12-27
 
 Published as **0.12.1** (KiCad 9 and 10) and **1.12.1** (KiCad 11).
